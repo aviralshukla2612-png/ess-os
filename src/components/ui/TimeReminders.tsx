@@ -61,7 +61,7 @@ export function TimeReminders() {
         isOpen={showLunchReminder}
         onClose={() => setShowLunchReminder(false)}
         type="LUNCH"
-        title="Time for Lunch Break 🍽️"
+        title="Time for Lunch Break "
         message="It's 1:10 PM! Please take your scheduled lunch break to recharge."
       />
       
@@ -69,7 +69,7 @@ export function TimeReminders() {
         isOpen={showPunchOutReminder}
         onClose={() => setShowPunchOutReminder(false)}
         type="PUNCH_OUT"
-        title="Punch Out Reminder 🕔"
+        title="Punch Out Reminder "
         message="It's 6:45 PM! Please wrap up your tasks and prepare to punch out for the day."
       />
     </>

@@ -27,14 +27,34 @@
     window.NEXUS_BOT_ID ||
     "aa";
 
+  function sanitizeHexColor(val, fallback) {
+    if (typeof val === "string" && /^#[0-9a-fA-F]{3,8}$/.test(val.trim())) {
+      return val.trim();
+    }
+    return fallback;
+  }
+
+  function sanitizeHttpUrl(url) {
+    if (typeof url !== "string") return "";
+    try {
+      const parsed = new URL(url.trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch (e) {}
+    return "";
+  }
+
   // 2. Derive Server API Base URL
   let apiBase = "";
   if (scriptTag && scriptTag.getAttribute("data-api-url")) {
-    apiBase = scriptTag.getAttribute("data-api-url").replace(/\/+$/, "");
+    apiBase = sanitizeHttpUrl(scriptTag.getAttribute("data-api-url")).replace(/\/+$/, "") || window.location.origin;
   } else if (scriptTag && scriptTag.src) {
     try {
       const parsed = new URL(scriptTag.src);
-      apiBase = `${parsed.protocol}//${parsed.host}`;
+      apiBase = parsed.protocol === "http:" || parsed.protocol === "https:"
+        ? `${parsed.protocol}//${parsed.host}`
+        : window.location.origin;
     } catch (e) {
       apiBase = window.location.origin;
     }
@@ -65,7 +85,7 @@
     id: botId,
     name: "AI Assistant",
     avatar: "🤖",
-    primaryColor: (scriptTag && scriptTag.getAttribute("data-color")) || "#4f46e5",
+    primaryColor: sanitizeHexColor(scriptTag && scriptTag.getAttribute("data-color"), "#4f46e5"),
     welcomeMessage:
       (scriptTag && scriptTag.getAttribute("data-welcome")) ||
       "Hello! How can I help you today?",
@@ -90,7 +110,10 @@
         botConfig = {
           ...botConfig,
           ...data.bot,
-          primaryColor: (scriptTag && scriptTag.getAttribute("data-color")) || data.bot.primaryColor || "#4f46e5",
+          primaryColor: sanitizeHexColor(
+            (scriptTag && scriptTag.getAttribute("data-color")) || data.bot.primaryColor,
+            "#4f46e5"
+          ),
           welcomeMessage: (scriptTag && scriptTag.getAttribute("data-welcome")) || data.bot.welcomeMessage || "Hello! How can I help you today?",
           launcherPosition: (scriptTag && scriptTag.getAttribute("data-position")) || data.bot.launcherPosition || "bottom-right",
         };
@@ -556,17 +579,15 @@
     </svg>
   `;
 
-  // 6. Render Chat Window
+  // 6. Render Chat Window (safe static skeleton; dynamic labels applied via textContent)
   const chatWindow = document.createElement("div");
   chatWindow.id = "nexus-widget-window";
   chatWindow.innerHTML = `
     <div class="nexus-header" id="nexus-header">
       <div class="nexus-header-info">
-        <div class="nexus-avatar-badge" id="nexus-avatar-badge">
-          ${botConfig.avatar}
-        </div>
+        <div class="nexus-avatar-badge" id="nexus-avatar-badge"></div>
         <div>
-          <div class="nexus-header-title" id="nexus-header-title">${botConfig.name}</div>
+          <div class="nexus-header-title" id="nexus-header-title"></div>
           <div class="nexus-header-status">
             <span class="nexus-status-dot"></span>
             <span>Online • Typically replies instantly</span>
@@ -574,12 +595,12 @@
         </div>
       </div>
       <div style="display:flex; align-items:center; gap:6px;">
-        <button id="nexus-refresh-btn" class="nexus-btn-icon" aria-label="Restart chat" title="Start new conversation">
+        <button type="button" id="nexus-refresh-btn" class="nexus-btn-icon" aria-label="Restart chat" title="Start new conversation">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
           </svg>
         </button>
-        <button id="nexus-close-btn" class="nexus-btn-icon" aria-label="Close chat">
+        <button type="button" id="nexus-close-btn" class="nexus-btn-icon" aria-label="Close chat">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -591,7 +612,7 @@
     <div class="nexus-messages" id="nexus-messages-list"></div>
 
     <form class="nexus-input-bar" id="nexus-input-form" onsubmit="return false;">
-      <input type="text" id="nexus-user-input" class="nexus-input" placeholder="${botConfig.placeholderText}" autocomplete="off" />
+      <input type="text" id="nexus-user-input" class="nexus-input" autocomplete="off" />
       <button type="submit" id="nexus-send-button" class="nexus-send-btn" aria-label="Send message">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="22" y1="2" x2="11" y2="13"></line>
@@ -599,19 +620,34 @@
         </svg>
       </button>
     </form>
-
-    ${
-      botConfig.brandingEnabled
-        ? `<div id="nexus-branding-footer" style="text-align:center; padding:6px; font-size:10.5px; color:#94a3b8; background:#ffffff; border-top:1px solid #f1f5f9;">
-            Powered by <a href="${apiBase}" target="_blank" rel="noopener noreferrer" style="color:${botConfig.primaryColor}; text-decoration:none; font-weight:600;">NexusAI</a>
-           </div>`
-        : ""
-    }
   `;
+
+  if (botConfig.brandingEnabled) {
+    const footer = document.createElement("div");
+    footer.id = "nexus-branding-footer";
+    footer.setAttribute(
+      "style",
+      "text-align:center; padding:6px; font-size:10.5px; color:#94a3b8; background:#ffffff; border-top:1px solid #f1f5f9;"
+    );
+    footer.appendChild(document.createTextNode("Powered by "));
+    const brandLink = document.createElement("a");
+    brandLink.href = sanitizeHttpUrl(apiBase) || window.location.origin;
+    brandLink.target = "_blank";
+    brandLink.rel = "noopener noreferrer";
+    brandLink.style.color = botConfig.primaryColor;
+    brandLink.style.textDecoration = "none";
+    brandLink.style.fontWeight = "600";
+    brandLink.textContent = "NexusAI";
+    footer.appendChild(brandLink);
+    chatWindow.appendChild(footer);
+  }
 
   container.appendChild(chatWindow);
   container.appendChild(launcher);
   document.body.appendChild(container);
+  applyTheme();
+  const initialInput = document.getElementById("nexus-user-input");
+  if (initialInput) initialInput.setAttribute("placeholder", botConfig.placeholderText);
 
   // 7. Dynamic Style Applier
   function applyTheme() {
@@ -634,53 +670,91 @@
     });
   }
 
-  function formatMessage(text, isUser = false) {
-    if (!text || typeof text !== "string") return "";
-    let html = text;
+  function appendSafeTextWithLinks(parent, text, isUser) {
+    const tokenRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<)]+)|\*{2,3}([^*]+)\*{2,3}/g;
+    let lastIndex = 0;
+    let match;
 
-    if (isUser) {
-      // Safe HTML escaping for user messages
-      html = html
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
+    while ((match = tokenRegex.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
 
-      // Auto-link standalone URLs in user bubble with WHITE text
-      html = html.replace(
-        /(https?:\/\/[^\s<)]+)/g,
-        '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:#ffffff!important;text-decoration:underline;font-weight:600;word-break:break-all;">$1</a>'
-      );
+      if (match[1] && match[2]) {
+        const safeHref = sanitizeHttpUrl(match[2]);
+        if (safeHref) {
+          const a = document.createElement("a");
+          a.href = safeHref;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = match[1];
+          a.style.color = isUser ? "#ffffff" : botConfig.primaryColor;
+          a.style.textDecoration = "underline";
+          a.style.fontWeight = "600";
+          parent.appendChild(a);
+        } else {
+          parent.appendChild(document.createTextNode(match[1]));
+        }
+      } else if (match[3]) {
+        const safeHref = sanitizeHttpUrl(match[3]);
+        if (safeHref) {
+          const a = document.createElement("a");
+          a.href = safeHref;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = match[3];
+          a.style.color = isUser ? "#ffffff" : botConfig.primaryColor;
+          a.style.textDecoration = "underline";
+          a.style.fontWeight = "600";
+          a.style.wordBreak = "break-all";
+          parent.appendChild(a);
+        } else {
+          parent.appendChild(document.createTextNode(match[3]));
+        }
+      } else if (match[4] && !isUser) {
+        const strong = document.createElement("strong");
+        strong.style.fontWeight = "700";
+        strong.style.color = "#0f172a";
+        strong.textContent = match[4];
+        parent.appendChild(strong);
+      } else {
+        parent.appendChild(document.createTextNode(match[0]));
+      }
 
-      // Newlines to <br/>
-      return html.replace(/\n/g, "<br/>");
+      lastIndex = tokenRegex.lastIndex;
     }
 
-    // Filter out leaked system prompt directives or meta headers
-    html = html.replace(/^(?:(?:You are|The visitor is|The user is)\s+writing in[^\n]*\n*)+/gim, "");
-    html = html.replace(/^(?:VISITOR\s*(?:IDENTITY|DETAILS)?:?[^\n]*\n*)+/gim, "");
-    html = html.replace(/^(?:MANDATORY\s+)?[A-Z0-9_\s-]+(?:RULE|DIRECTIVE|INSTRUCTION):[^\n]*\n*/gim, "");
-    html = html.replace(/^[•*-]\s*(?:If the visitor|Greet them|Whenever a visitor|The visitor|You MUST)[^\n]*\n*/gim, "");
-    html = html.replace(/^Greet them warmly[^\n]*\n*/gim, "");
-    html = html.replace(/^Example:\s*"[^"]*"\s*\n*/gim, "");
-    html = html.replace(/^(?:Language & Tone|Core Rules|Verified Knowledge|WHO WE ARE|PUBLIC COMPANY CONTACT|GUIDELINES|ABOUT EMPEROR SMART SOLUTIONS)[^\n]*\n*/gim, "");
-    html = html.replace(/^Hello!\s*Welcome to Emperor Smart Solutions\.\s*May I know your name and contact number[^\n]*\n+/gi, "");
+    if (lastIndex < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+  }
 
-    // Convert bold: ***text*** or **text** -> <strong style="font-weight:700!important;color:#0f172a!important;opacity:1!important;">text</strong>
-    html = html.replace(/\*{2,3}([^*]+)\*{2,3}/g, '<strong style="font-weight:700!important;color:#0f172a!important;opacity:1!important;">$1</strong>');
+  function renderMessageContent(targetEl, rawText, isUser = false) {
+    while (targetEl.firstChild) {
+      targetEl.removeChild(targetEl.firstChild);
+    }
+    if (!rawText || typeof rawText !== "string") return;
 
-    // Convert markdown links: [Title](https://...) -> <a href="https://..." target="_blank" rel="noopener noreferrer">Title</a>
-    html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, `<a href="$2" target="_blank" rel="noopener noreferrer" style="color:${botConfig.primaryColor};text-decoration:underline;font-weight:600;">$1</a>`);
+    let text = rawText;
+    if (!isUser) {
+      text = text.replace(/^(?:(?:You are|The visitor is|The user is)\s+writing in[^\n]*\n*)+/gim, "");
+      text = text.replace(/^(?:VISITOR\s*(?:IDENTITY|DETAILS)?:?[^\n]*\n*)+/gim, "");
+      text = text.replace(/^(?:MANDATORY\s+)?[A-Z0-9_\s-]+(?:RULE|DIRECTIVE|INSTRUCTION):[^\n]*\n*/gim, "");
+      text = text.replace(/^[•*-]\s*(?:If the visitor|Greet them|Whenever a visitor|The visitor|You MUST)[^\n]*\n*/gim, "");
+      text = text.replace(/^Greet them warmly[^\n]*\n*/gim, "");
+      text = text.replace(/^Example:\s*"[^"]*"\s*\n*/gim, "");
+      text = text.replace(/^(?:Language & Tone|Core Rules|Verified Knowledge|WHO WE ARE|PUBLIC COMPANY CONTACT|GUIDELINES|ABOUT EMPEROR SMART SOLUTIONS)[^\n]*\n*/gim, "");
+      text = text.replace(/^Hello!\s*Welcome to Emperor Smart Solutions\.\s*May I know your name and contact number[^\n]*\n+/gi, "");
+      text = text.replace(/^[*-]\s+(.+)$/gm, "• $1");
+    }
 
-    // Auto-link standalone https:// URLs
-    html = html.replace(/(^|[\s(])(https:\/\/[^\s<)]+)/g, `$1<a href="$2" target="_blank" rel="noopener noreferrer" style="color:${botConfig.primaryColor};text-decoration:underline;font-weight:600;">$2</a>`);
-
-    // Bullet points: * Item or - Item
-    html = html.replace(/^[*-]\s+(.+)$/gm, "• $1");
-
-    // Newlines to <br/>
-    html = html.replace(/\n/g, "<br/>");
-
-    return html;
+    const lines = text.split("\n");
+    lines.forEach((line, idx) => {
+      appendSafeTextWithLinks(targetEl, line, isUser);
+      if (idx < lines.length - 1) {
+        targetEl.appendChild(document.createElement("br"));
+      }
+    });
   }
 
   // 8. Render Message Feed
@@ -729,7 +803,7 @@
       if (isUser) {
         el.style.background = botConfig.primaryColor;
       }
-      el.innerHTML = formatMessage(m.content, isUser);
+      renderMessageContent(el, m.content, isUser);
 
       if (m.role === "assistant" && idx === messages.length - 1 && m.quickReplies && Array.isArray(m.quickReplies) && m.quickReplies.length > 0) {
         const qrContainer = document.createElement("div");
@@ -794,13 +868,15 @@
           </svg>
         </div>
         <div class="nexus-confirm-title">New Conversation</div>
-        <div class="nexus-confirm-desc">${message || "Would you like to clear the current chat and start fresh?"}</div>
+        <div class="nexus-confirm-desc" id="nexus-confirm-desc"></div>
         <div class="nexus-confirm-actions">
           <button type="button" class="nexus-confirm-btn nexus-confirm-cancel" id="nexus-confirm-cancel">Cancel</button>
           <button type="button" class="nexus-confirm-btn nexus-confirm-ok" id="nexus-confirm-ok">Start New</button>
         </div>
       </div>
     `;
+    const descEl = overlay.querySelector("#nexus-confirm-desc");
+    if (descEl) descEl.textContent = message || "Would you like to clear the current chat and start fresh?";
 
     chatWindow.appendChild(overlay);
 
@@ -914,7 +990,7 @@
                   botMsg.content += parsed.token;
                   const msgs = chatWindow.querySelectorAll(".nexus-msg-bot");
                   const lastMsg = msgs[msgs.length - 1];
-                  if (lastMsg) lastMsg.innerHTML = formatMessage(botMsg.content);
+                  if (lastMsg) renderMessageContent(lastMsg, botMsg.content, false);
                   const list = document.getElementById("nexus-messages-list");
                   if (list) list.scrollTop = list.scrollHeight;
                 }

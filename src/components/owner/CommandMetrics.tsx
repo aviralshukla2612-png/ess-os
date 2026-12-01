@@ -1,130 +1,158 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { TrendingUp, IndianRupee, AlertCircle, FolderKanban, Users, Sparkles } from "lucide-react";
+import Link from "next/link";
+import { TrendingUp, IndianRupee, AlertCircle, FolderKanban, Users } from "lucide-react";
+import { apiUrl } from "@/lib/config";
+
+interface FinanceSnapshot {
+  pipelineValue: number;
+  totalBilling: number;
+  upcoming: number;
+  overdue: number;
+  overdueCount: number;
+}
 
 export function CommandMetrics() {
-  const [financeData, setFinanceData] = useState<{ totalBilling: number; totalPending: number; upcoming: number; overdue: number; overdueCount: number } | null>(null);
+  const [financeData, setFinanceData] = useState<FinanceSnapshot | null>(null);
   const [leadCount, setLeadCount] = useState<number>(0);
   const [projectCount, setProjectCount] = useState<number>(0);
-  const [attendanceStats, setAttendanceStats] = useState<{ present: number; total: number }>({ present: 0, total: 0 });
+  const [attendanceStats, setAttendanceStats] = useState<{ present: number; total: number }>({
+    present: 0,
+    total: 0,
+  });
 
   useEffect(() => {
+    const fetchMetrics = async () => {
+      try {
+        const [finRes, leadRes, prjRes, attRes] = await Promise.all([
+          fetch(apiUrl("/api/finance")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl("/api/leads?limit=100")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl("/api/projects?limit=100")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(apiUrl("/api/attendance/team-status")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+
+        if (finRes?.success && finRes.data) {
+          const invoices = Array.isArray(finRes.data.invoices) ? finRes.data.invoices : [];
+          const overdueCount = invoices.filter((i: any) => i.status === "OVERDUE").length;
+          const m = finRes.data.metrics || {};
+
+          setFinanceData({
+            pipelineValue: Number(m.pipelineValue || 0),
+            totalBilling: Number(m.totalBilling || 0),
+            upcoming: Number(m.pendingBilling || 0),
+            overdue: Number(m.overdueBilling || 0),
+            overdueCount,
+          });
+        }
+        if (leadRes?.success && Array.isArray(leadRes.data)) {
+          setLeadCount(leadRes.pagination?.total ?? leadRes.data.length);
+        }
+        if (prjRes?.success && Array.isArray(prjRes.data)) {
+          setProjectCount(prjRes.pagination?.total ?? prjRes.data.length);
+        }
+        if (attRes?.success && Array.isArray(attRes.data)) {
+          const total = attRes.data.length;
+          const present = attRes.data.filter((e: any) => e.status !== "OFFLINE").length;
+          setAttendanceStats({ present, total });
+        }
+      } catch {
+        // silent fallback
+      }
+    };
+
     fetchMetrics();
   }, []);
 
-  const fetchMetrics = async () => {
-    try {
-      const [finRes, leadRes, prjRes, attRes] = await Promise.all([
-        fetch("/crmtesting/api/finance").then((r) => r.json()).catch(() => null),
-        fetch("/crmtesting/api/leads").then((r) => r.json()).catch(() => null),
-        fetch("/crmtesting/api/projects").then((r) => r.json()).catch(() => null),
-        fetch("/crmtesting/api/attendance/team-status").then((r) => r.json()).catch(() => null),
-      ]);
-
-      if (finRes?.success && finRes.data) {
-        const invoices = finRes.data.invoices || [];
-        const now = new Date().getTime();
-        const overdueInvoices = invoices.filter((i: any) => i.status === "UNPAID" && new Date(i.dueDate).getTime() < now);
-        const overdueAmount = overdueInvoices.reduce((sum: number, i: any) => sum + i.amount, 0);
-
-        setFinanceData({
-          totalBilling: finRes.data.metrics?.totalBilling || 0,
-          totalPending: finRes.data.metrics?.pendingBilling || 0,
-          upcoming: (finRes.data.metrics?.pendingBilling || 0) - overdueAmount,
-          overdue: overdueAmount,
-          overdueCount: overdueInvoices.length,
-        });
-      }
-      if (leadRes?.success && Array.isArray(leadRes.data)) {
-        setLeadCount(leadRes.data.length);
-      }
-      if (prjRes?.success && Array.isArray(prjRes.data)) {
-        setProjectCount(prjRes.data.length);
-      }
-      if (attRes?.success && Array.isArray(attRes.data)) {
-        const total = attRes.data.length;
-        const present = attRes.data.filter((e: any) => e.status !== "OFFLINE").length;
-        setAttendanceStats({ present, total });
-      }
-    } catch (e) {
-      console.error("Failed to load metrics", e);
-    }
+  const formatInrCompact = (amount: number) => {
+    if (amount >= 100000) return `₹${(amount / 100000).toFixed(1)}L`;
+    if (amount >= 1000) return `₹${(amount / 1000).toFixed(1)}K`;
+    return `₹${amount.toLocaleString("en-IN")}`;
   };
 
-  const formattedTotalBilling = financeData
-    ? `₹${(financeData.totalBilling / 100000).toFixed(1)} Lakh`
-    : "₹0.0 Lakh";
+  const hasOverdue = (financeData?.overdueCount || 0) > 0;
 
   const metrics = [
     {
-      title: "Active Pipeline Value",
-      value: formattedTotalBilling,
-      subtext: `${leadCount} CRM Leads`,
-      icon: <TrendingUp className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />,
-      glow: "hover:border-emerald-500/50",
-      accent: "from-emerald-500/10 to-transparent",
+      title: "Active Pipeline",
+      value: formatInrCompact(financeData?.pipelineValue || 0),
+      subtext: `${leadCount} open leads`,
+      href: "/leads",
+      icon: <TrendingUp className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition-colors" />,
+      alert: false,
     },
     {
-      title: "Upcoming Collections",
-      value: `₹${((financeData?.upcoming || 0) / 1000).toFixed(1)}K`,
-      subtext: "Pending Milestones",
-      icon: <IndianRupee className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />,
-      glow: "hover:border-indigo-500/50",
-      accent: "from-indigo-500/10 to-transparent",
+      title: "Pending Collections",
+      value: formatInrCompact(financeData?.upcoming || 0),
+      subtext: "Upcoming invoices",
+      href: "/finance",
+      icon: <IndianRupee className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition-colors" />,
+      alert: false,
     },
     {
       title: "Overdue Payments",
-      value: `₹${((financeData?.overdue || 0) / 1000).toFixed(1)}K`,
-      subtext: `${financeData?.overdueCount || 0} Invoices overdue`,
-      icon: <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400" />,
-      glow: "hover:border-rose-500/50",
-      accent: "from-rose-500/10 to-transparent",
+      value: formatInrCompact(financeData?.overdue || 0),
+      subtext: `${financeData?.overdueCount || 0} invoice${financeData?.overdueCount === 1 ? "" : "s"} overdue`,
+      href: "/finance",
+      icon: (
+        <AlertCircle
+          className={`w-4 h-4 transition-colors ${
+            hasOverdue
+              ? "text-red-500"
+              : "text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200"
+          }`}
+        />
+      ),
+      alert: hasOverdue,
     },
     {
       title: "Active Projects",
-      value: `${projectCount} Active`,
-      subtext: "Tracked in DB",
-      icon: <FolderKanban className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />,
-      glow: "hover:border-cyan-500/50",
-      accent: "from-cyan-500/10 to-transparent",
+      value: String(projectCount),
+      subtext: "Delivery board",
+      href: "/projects",
+      icon: <FolderKanban className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition-colors" />,
+      alert: false,
     },
     {
-      title: "Workforce Attendance",
-      value: `${attendanceStats.present} / ${attendanceStats.total} Present`,
-      subtext: "Live Clock-in",
-      icon: <Users className="w-5 h-5 text-violet-600 dark:text-violet-400" />,
-      glow: "hover:border-violet-500/50",
-      accent: "from-violet-500/10 to-transparent",
+      title: "Team Present",
+      value: `${attendanceStats.present} / ${attendanceStats.total}`,
+      subtext: "Live attendance",
+      href: "/attendance",
+      icon: <Users className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition-colors" />,
+      alert: false,
     },
   ];
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
       {metrics.map((m, idx) => (
-        <div
+        <Link
           key={idx}
-          className={`group relative overflow-hidden bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800/80 ${m.glow} shadow-lg dark:shadow-2xl hover:-translate-y-1 transition-all duration-300 space-y-3`}
+          href={m.href}
+          className="group bg-white dark:bg-[#111113] rounded-lg p-4 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors flex flex-col justify-between gap-3"
         >
-          <div className={`absolute top-0 right-0 w-24 h-24 bg-gradient-to-bl ${m.accent} rounded-bl-full pointer-events-none`} />
-
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider font-mono">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 truncate">
               {m.title}
             </span>
-            <div className="p-2 rounded-xl bg-slate-100/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800">{m.icon}</div>
+            {m.icon}
           </div>
 
-          <div className="space-y-1">
-            <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
+          <div className="space-y-0.5">
+            <div
+              className={`text-2xl font-semibold tracking-tight tabular-nums leading-none ${
+                m.alert
+                  ? "text-red-600 dark:text-red-400"
+                  : "text-zinc-950 dark:text-zinc-50"
+              }`}
+            >
               {m.value}
             </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+            <div className="text-xs text-zinc-500 dark:text-zinc-400 pt-1 truncate">
               {m.subtext}
             </div>
           </div>
-        </div>
+        </Link>
       ))}
     </div>
   );

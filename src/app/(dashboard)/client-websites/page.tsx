@@ -4,7 +4,9 @@ import React, { useState, useEffect, useMemo } from "react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useToast } from "@/components/ui/Toast";
 import { BottomSheet } from "@/components/ui/BottomSheet";
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { PremiumDatePicker } from "@/components/ui/PremiumDatePicker";
+import { apiUrl, sanitizeExternalUrl } from "@/lib/config";
 import {
   Globe,
   Plus,
@@ -23,7 +25,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Sparkles,
   Layers,
   Copy,
   MessageCircle,
@@ -76,6 +77,14 @@ export default function ClientWebsitesPage() {
   const [editingItem, setEditingItem] = useState<ClientWebsite | null>(null);
   const [viewDetailsItem, setViewDetailsItem] = useState<ClientWebsite | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+
+  const toSafeWebsiteUrl = (raw?: string | null): string | null => {
+    if (!raw || !raw.trim()) return null;
+    const trimmed = raw.trim();
+    const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+    return sanitizeExternalUrl(hasScheme ? trimmed : `https://${trimmed}`);
+  };
 
   // Form State
   const [formData, setFormData] = useState({
@@ -93,7 +102,7 @@ export default function ClientWebsitesPage() {
   const fetchWebsites = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/crmtesting/api/client-websites");
+      const res = await fetch(apiUrl("/api/client-websites"));
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setWebsites(json.data);
@@ -164,11 +173,16 @@ export default function ClientWebsitesPage() {
       return;
     }
 
+    if (formData.websiteLink.trim() && !toSafeWebsiteUrl(formData.websiteLink)) {
+      showToast("Please enter a valid http(s) website URL", "error");
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       const url = editingItem
-        ? `/crmtesting/api/client-websites/${editingItem.id}`
-        : `/crmtesting/api/client-websites`;
+        ? apiUrl(`/api/client-websites/${editingItem.id}`)
+        : apiUrl("/api/client-websites");
       const method = editingItem ? "PATCH" : "POST";
 
       const payload = {
@@ -209,14 +223,14 @@ export default function ClientWebsitesPage() {
     }
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete website details for "${name}"? This cannot be undone.`)) {
-      return;
-    }
+  const executeDelete = async () => {
+    if (!deleteTarget) return;
+    const { id, name } = deleteTarget;
+    setDeleteTarget(null);
 
     try {
       setDeletingId(id);
-      const res = await fetch(`/crmtesting/api/client-websites/${id}`, {
+      const res = await fetch(apiUrl(`/api/client-websites/${id}`), {
         method: "DELETE",
       });
       const json = await res.json();
@@ -234,9 +248,16 @@ export default function ClientWebsitesPage() {
     }
   };
 
-  const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    showToast(`✓ Copied ${label} to clipboard`, "success");
+  const copyToClipboard = async (text: string, label: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(text);
+      showToast(`✓ Copied ${label} to clipboard`, "success");
+    } catch {
+      showToast(`Could not copy ${label} automatically`, "error");
+    }
   };
 
   const MONTH_NAMES_SHORT = [
@@ -270,7 +291,7 @@ export default function ClientWebsitesPage() {
     const formattedNext = `${yr}-${mm}-${dd}`;
 
     try {
-      const res = await fetch(`/crmtesting/api/client-websites/${item.id}`, {
+      const res = await fetch(apiUrl(`/api/client-websites/${item.id}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -295,8 +316,9 @@ export default function ClientWebsitesPage() {
   // Filtered websites
   const filteredWebsites = useMemo(() => {
     const now = new Date();
-    const thirtyDays = new Date();
-    thirtyDays.setDate(now.getDate() + 30);
+    const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const thirtyDaysDay = new Date(nowDay);
+    thirtyDaysDay.setDate(nowDay.getDate() + 30);
 
     return websites.filter((item) => {
       // Search
@@ -317,15 +339,19 @@ export default function ClientWebsitesPage() {
         return renewalFilter === "ACTIVE";
       }
 
-      const sDate = new Date(item.serverDate);
+      const cleanStr = item.serverDate.includes("T") ? item.serverDate : `${item.serverDate}T00:00:00`;
+      const parsed = new Date(cleanStr);
+      if (Number.isNaN(parsed.getTime())) return false;
+      const sDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+
       if (renewalFilter === "DUE_SOON") {
-        return sDate >= now && sDate <= thirtyDays;
+        return sDay >= nowDay && sDay <= thirtyDaysDay;
       }
       if (renewalFilter === "EXPIRED") {
-        return sDate < now;
+        return sDay < nowDay;
       }
       if (renewalFilter === "ACTIVE") {
-        return sDate >= now;
+        return sDay >= nowDay;
       }
 
       return true;
@@ -338,7 +364,7 @@ export default function ClientWebsitesPage() {
         diffDays: 0,
         isExpired: false,
         label: "No date set",
-        color: "bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700",
+        color: "bg-zinc-100 dark:bg-zinc-800 text-zinc-500 border-zinc-200 dark:border-zinc-700",
       };
     }
     const cleanStr = dateStr.includes("T") ? dateStr : `${dateStr}T00:00:00`;
@@ -388,6 +414,12 @@ export default function ClientWebsitesPage() {
       return;
     }
 
+    const csvCell = (val: string | number | null | undefined) => {
+      const raw = String(val ?? "").replace(/\r?\n/g, " ");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+
     const headers = [
       "Client Name",
       "Mobile Number",
@@ -402,26 +434,28 @@ export default function ClientWebsitesPage() {
     ];
 
     const rows = websites.map((w) => [
-      `"${w.clientName.replace(/"/g, '""')}"`,
-      `"${w.mobileNumber}"`,
-      `"${w.dateOfDevelopment ? formatDateDisplay(w.dateOfDevelopment) : ""}"`,
-      `"${w.websiteLink || ""}"`,
-      `"${(w.websiteDetails || "").replace(/"/g, '""').replace(/\n/g, " ")}"`,
-      w.price || 0,
-      `"${w.serverDate ? formatDateDisplay(w.serverDate) : ""}"`,
-      w.serverPrice || 0,
-      `"${w.createdBy?.name || "Salesperson"}"`,
-      `"${new Date(w.createdAt).toLocaleDateString()}"`,
+      csvCell(w.clientName),
+      csvCell(w.mobileNumber),
+      csvCell(w.dateOfDevelopment ? formatDateDisplay(w.dateOfDevelopment) : ""),
+      csvCell(w.websiteLink || ""),
+      csvCell(w.websiteDetails || ""),
+      String(w.price || 0),
+      csvCell(w.serverDate ? formatDateDisplay(w.serverDate) : ""),
+      String(w.serverPrice || 0),
+      csvCell(w.createdBy?.name || "Salesperson"),
+      csvCell(new Date(w.createdAt).toLocaleDateString()),
     ]);
 
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvText = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `client_websites_${new Date().toISOString().split("T")[0]}.csv`);
+    link.href = url;
+    link.download = `client_websites_${new Date().toISOString().split("T")[0]}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
     showToast("✓ CSV Export complete", "success");
   };
 
@@ -432,29 +466,29 @@ export default function ClientWebsitesPage() {
         title="Client Websites Directory"
         description="Comprehensive repository of client development deliverables, web links, hosting dates, and server pricing."
         badge={`${websites.length} SITES`}
-        icon={<Globe className="w-7 h-7 text-indigo-600 dark:text-indigo-400 animate-pulse" />}
+        icon={<Globe className="w-7 h-7 text-blue-600 dark:text-blue-400" />}
         actions={
           <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
             <button
               onClick={exportToCSV}
-              className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs shadow-xs transition-all flex items-center gap-2"
+              className="px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-bold text-xs shadow-xs transition-all flex items-center gap-2"
               title="Export as CSV"
             >
-              <Download className="w-4 h-4 text-slate-500" />
+              <Download className="w-4 h-4 text-zinc-500" />
               <span className="hidden sm:inline">Export CSV</span>
             </button>
 
             <button
               onClick={fetchWebsites}
-              className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 transition-all shadow-xs"
+              className="p-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111113] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-400 transition-all shadow-xs"
               title="Refresh Records"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-indigo-600" : ""}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-blue-600" : ""}`} />
             </button>
 
             <button
               onClick={openCreateModal}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 active:scale-95 text-white font-bold text-xs shadow-md shadow-indigo-600/20 transition-all flex items-center gap-2"
+              className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white font-bold text-xs transition-all flex items-center gap-2"
             >
               <Plus className="w-4 h-4" />
               <span>Add Client Website</span>
@@ -466,62 +500,62 @@ export default function ClientWebsitesPage() {
       {/* KPI Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Total Websites */}
-        <div className="p-5 rounded-2xl bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800/80 shadow-xs dark:shadow-xl space-y-2">
-          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold">
+        <div className="p-5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-2">
+          <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 text-xs font-semibold">
             <span>Total Client Sites</span>
-            <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+            <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
               <Globe className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight font-mono">
+          <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight font-mono">
             {stats.totalWebsites}
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">Active client development projects</p>
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Active client development projects</p>
         </div>
 
         {/* Development Revenue */}
-        <div className="p-5 rounded-2xl bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800/80 shadow-xs dark:shadow-xl space-y-2">
-          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold">
+        <div className="p-5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-2">
+          <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 text-xs font-semibold">
             <span>Development Value</span>
             <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
               <IndianRupee className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight font-mono">
+          <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight font-mono">
             ₹{stats.totalWebsiteRevenue.toLocaleString("en-IN")}
           </div>
           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">Aggregated project billing</p>
         </div>
 
         {/* Server / Hosting Revenue */}
-        <div className="p-5 rounded-2xl bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800/80 shadow-xs dark:shadow-xl space-y-2">
-          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold">
+        <div className="p-5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-2">
+          <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 text-xs font-semibold">
             <span>Annual Hosting Value</span>
             <div className="p-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400">
               <Server className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight font-mono">
+          <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight font-mono">
             ₹{stats.totalServerRevenue.toLocaleString("en-IN")}
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">Recurring server maintenance</p>
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Recurring server maintenance</p>
         </div>
 
         {/* Renewals Due Soon */}
-        <div className="p-5 rounded-2xl bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800/80 shadow-xs dark:shadow-xl space-y-2">
-          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold">
+        <div className="p-5 rounded-lg bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-2">
+          <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400 text-xs font-semibold">
             <span>Renewals in 30 Days</span>
             <div
               className={`p-2 rounded-xl ${
                 stats.renewalsDueSoon > 0
                   ? "bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400"
-                  : "bg-slate-100 dark:bg-slate-800 text-slate-400"
+                  : "bg-zinc-100 dark:bg-zinc-800 text-zinc-400"
               }`}
             >
               <AlertTriangle className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight font-mono flex items-center gap-2">
+          <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight font-mono flex items-center gap-2">
             <span>{stats.renewalsDueSoon}</span>
             {stats.renewalsDueSoon > 0 && (
               <span className="text-[10px] font-sans font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
@@ -529,25 +563,25 @@ export default function ClientWebsitesPage() {
               </span>
             )}
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">Upcoming hosting renewal deadlines</p>
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Upcoming hosting renewal deadlines</p>
         </div>
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-2xl border border-slate-200/80 dark:border-slate-800/80 p-4 shadow-xs dark:shadow-xl flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-[#111113] rounded-lg border border-zinc-200 dark:border-zinc-800 p-4 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by client name, mobile, website URL, details, or salesperson..."
-            className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 text-xs focus:ring-2 focus:ring-indigo-500 outline-none transition-all placeholder:text-slate-400 text-slate-900 dark:text-slate-100 font-medium"
+            className="w-full pl-10 pr-4 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-zinc-400 text-zinc-900 dark:text-zinc-100 font-medium"
           />
           {search && (
             <button
               onClick={() => setSearch("")}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-slate-600"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-400 hover:text-zinc-600"
             >
               ✕
             </button>
@@ -555,7 +589,7 @@ export default function ClientWebsitesPage() {
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
-          <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">Filter Status:</span>
+          <span className="text-[11px] font-semibold text-zinc-500 whitespace-nowrap">Filter Status:</span>
           {(
             [
               { key: "ALL", label: "All Records" },
@@ -569,8 +603,8 @@ export default function ClientWebsitesPage() {
               onClick={() => setRenewalFilter(tab.key)}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
                 renewalFilter === tab.key
-                  ? "bg-indigo-600 text-white shadow-xs"
-                  : "bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700"
+                  ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-xs"
+                  : "bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700"
               }`}
             >
               {tab.label}
@@ -580,32 +614,32 @@ export default function ClientWebsitesPage() {
       </div>
 
       {/* Main Table View ("i want thia as column") */}
-      <div className="bg-white/90 dark:bg-[#090F1D]/90 backdrop-blur-2xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 shadow-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
+      <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
+        <div className="px-6 py-4 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <Layers className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <Layers className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+            <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
               Websites & Hosting Records
             </h2>
           </div>
-          <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+          <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
             Showing {filteredWebsites.length} of {websites.length}
           </span>
         </div>
 
         {loading ? (
           <div className="p-16 text-center space-y-3">
-            <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin mx-auto opacity-70" />
-            <p className="text-sm font-semibold text-slate-500">Loading website records...</p>
+            <RefreshCw className="w-8 h-8 text-blue-600 animate-spin mx-auto opacity-70" />
+            <p className="text-sm font-semibold text-zinc-500">Loading website records...</p>
           </div>
         ) : filteredWebsites.length === 0 ? (
           <div className="p-16 text-center space-y-4">
-            <div className="w-16 h-16 rounded-3xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-900/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto shadow-inner">
+            <div className="w-16 h-16 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto shadow-inner">
               <Globe className="w-8 h-8 opacity-80" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">No Website Records Found</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+              <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">No Website Records Found</h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mx-auto">
                 {search || renewalFilter !== "ALL"
                   ? "No client records match your search or filter criteria. Clear filters to see all entries."
                   : "Sales persons can start recording client website deliverables, development dates, and server hosting pricing."}
@@ -613,7 +647,7 @@ export default function ClientWebsitesPage() {
             </div>
             <button
               onClick={openCreateModal}
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs inline-flex items-center gap-2 shadow-sm"
+              className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs inline-flex items-center gap-2 shadow-sm"
             >
               <Plus className="w-4 h-4" />
               <span>Add First Website Record</span>
@@ -623,7 +657,7 @@ export default function ClientWebsitesPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
-                <tr className="bg-slate-50/80 dark:bg-slate-900/60 border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <tr className="bg-zinc-50/80 dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
                   <th className="py-3.5 px-4 font-semibold whitespace-nowrap">#</th>
                   <th className="py-3.5 px-4 font-semibold whitespace-nowrap">Client Name</th>
                   <th className="py-3.5 px-4 font-semibold whitespace-nowrap">Mobile Number</th>
@@ -637,34 +671,30 @@ export default function ClientWebsitesPage() {
                   <th className="py-3.5 px-4 font-semibold text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/60">
                 {filteredWebsites.map((item, idx) => {
                   const status = getServerDateStatus(item.serverDate);
-                  const cleanUrl = item.websiteLink
-                    ? item.websiteLink.startsWith("http")
-                      ? item.websiteLink
-                      : `https://${item.websiteLink}`
-                    : null;
+                  const cleanUrl = toSafeWebsiteUrl(item.websiteLink);
 
                   return (
                     <tr
                       key={item.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors group"
+                      className="hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40 transition-colors group"
                     >
                       {/* Serial */}
-                      <td className="py-4 px-4 font-mono text-slate-400 font-semibold">{idx + 1}</td>
+                      <td className="py-4 px-4 font-mono text-zinc-400 font-semibold">{idx + 1}</td>
 
                       {/* Client Name */}
-                      <td className="py-4 px-4 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                      <td className="py-4 px-4 font-bold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-500 to-indigo-700 text-white font-extrabold flex items-center justify-center text-xs shadow-xs shrink-0">
+                          <div className="w-8 h-8 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white font-semibold flex items-center justify-center text-xs shadow-xs shrink-0">
                             {item.clientName.charAt(0).toUpperCase()}
                           </div>
                           <div>
-                            <span className="block hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors">
+                            <span className="block hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
                               {item.clientName}
                             </span>
-                            <span className="text-[10px] font-mono text-slate-400 font-normal">
+                            <span className="text-[10px] font-mono text-zinc-400 font-normal">
                               Added {new Date(item.createdAt).toLocaleDateString()}
                             </span>
                           </div>
@@ -673,17 +703,17 @@ export default function ClientWebsitesPage() {
 
                       {/* Mobile Number */}
                       <td className="py-4 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5 font-mono text-slate-700 dark:text-slate-300">
-                          <Phone className="w-3.5 h-3.5 text-slate-400" />
+                        <div className="flex items-center gap-1.5 font-mono text-zinc-700 dark:text-zinc-300">
+                          <Phone className="w-3.5 h-3.5 text-zinc-400" />
                           <a
                             href={`tel:${item.mobileNumber}`}
-                            className="hover:text-indigo-600 hover:underline font-semibold"
+                            className="hover:text-blue-600 hover:underline font-semibold"
                           >
                             {item.mobileNumber}
                           </a>
                           <button
                             onClick={() => copyToClipboard(item.mobileNumber, "Phone Number")}
-                            className="opacity-0 group-hover:opacity-100 p-1 hover:text-indigo-600 transition-opacity"
+                            className="opacity-0 group-hover:opacity-100 p-1 hover:text-blue-600 transition-opacity"
                             title="Copy number"
                           >
                             <Copy className="w-3 h-3" />
@@ -703,12 +733,12 @@ export default function ClientWebsitesPage() {
                       {/* Date of Development */}
                       <td className="py-4 px-4 whitespace-nowrap">
                         {item.dateOfDevelopment ? (
-                          <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400 font-medium">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                          <div className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-400 font-medium">
+                            <Calendar className="w-3.5 h-3.5 text-zinc-400" />
                             <span className="font-mono text-xs">{formatDateDisplay(item.dateOfDevelopment)}</span>
                           </div>
                         ) : (
-                          <span className="text-slate-400 italic">Not set</span>
+                          <span className="text-zinc-400 italic">Not set</span>
                         )}
                       </td>
 
@@ -719,14 +749,14 @@ export default function ClientWebsitesPage() {
                             href={cleanUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 border border-indigo-200 dark:border-indigo-800 transition-all font-mono font-medium max-w-[180px] truncate"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 border border-blue-200 dark:border-blue-800 transition-all font-mono font-medium max-w-[180px] truncate"
                           >
                             <Globe className="w-3 h-3 shrink-0" />
                             <span className="truncate">{item.websiteLink}</span>
                             <ExternalLink className="w-3 h-3 shrink-0" />
                           </a>
                         ) : (
-                          <span className="text-slate-400 italic">—</span>
+                          <span className="text-zinc-400 italic">—</span>
                         )}
                       </td>
 
@@ -735,26 +765,26 @@ export default function ClientWebsitesPage() {
                         {item.websiteDetails ? (
                           <div
                             onClick={() => setViewDetailsItem(item)}
-                            className="cursor-pointer group/desc hover:text-indigo-600 dark:hover:text-indigo-400"
+                            className="cursor-pointer group/desc hover:text-blue-600 dark:hover:text-blue-400"
                             title="Click to view full details"
                           >
-                            <p className="line-clamp-2 text-slate-600 dark:text-slate-400 text-xs font-normal">
+                            <p className="line-clamp-2 text-zinc-600 dark:text-zinc-400 text-xs font-normal">
                               {item.websiteDetails}
                             </p>
                           </div>
                         ) : (
-                          <span className="text-slate-400 italic">—</span>
+                          <span className="text-zinc-400 italic">—</span>
                         )}
                       </td>
 
                       {/* Price */}
-                      <td className="py-4 px-4 whitespace-nowrap font-mono font-bold text-slate-900 dark:text-slate-100">
+                      <td className="py-4 px-4 whitespace-nowrap font-mono font-bold text-zinc-900 dark:text-zinc-100">
                         {item.price > 0 ? (
-                          <span className="text-indigo-600 dark:text-indigo-400 font-extrabold">
+                          <span className="text-blue-600 dark:text-blue-400 font-semibold">
                             ₹{item.price.toLocaleString("en-IN")}
                           </span>
                         ) : (
-                          <span className="text-slate-400">₹0</span>
+                          <span className="text-zinc-400">₹0</span>
                         )}
                       </td>
 
@@ -762,8 +792,8 @@ export default function ClientWebsitesPage() {
                       <td className="py-4 px-4 whitespace-nowrap">
                         {item.serverDate ? (
                           <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
-                              <Server className="w-3.5 h-3.5 text-slate-400" />
+                            <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300 font-medium">
+                              <Server className="w-3.5 h-3.5 text-zinc-400" />
                               <span className="font-mono font-bold text-xs">{formatDateDisplay(item.serverDate)}</span>
                             </div>
                             <div className="flex items-center gap-2">
@@ -777,7 +807,7 @@ export default function ClientWebsitesPage() {
                                   type="button"
                                   onClick={() => handleQuickRenew(item)}
                                   title="Advance renewal by 1 year"
-                                  className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900 border border-indigo-200 dark:border-indigo-800 transition-colors flex items-center gap-1 shadow-xs"
+                                  className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900 border border-blue-200 dark:border-blue-800 transition-colors flex items-center gap-1 shadow-xs"
                                 >
                                   <RefreshCw className="w-2.5 h-2.5" />
                                   <span>Renew (+1y)</span>
@@ -786,25 +816,25 @@ export default function ClientWebsitesPage() {
                             </div>
                           </div>
                         ) : (
-                          <span className="text-slate-400 italic">No date set</span>
+                          <span className="text-zinc-400 italic">No date set</span>
                         )}
                       </td>
 
                       {/* Server Price */}
-                      <td className="py-4 px-4 whitespace-nowrap font-mono font-bold text-slate-900 dark:text-slate-100">
+                      <td className="py-4 px-4 whitespace-nowrap font-mono font-bold text-zinc-900 dark:text-zinc-100">
                         {item.serverPrice > 0 ? (
                           <span className="text-emerald-600 dark:text-emerald-400">
                             ₹{item.serverPrice.toLocaleString("en-IN")}
                           </span>
                         ) : (
-                          <span className="text-slate-400">₹0</span>
+                          <span className="text-zinc-400">₹0</span>
                         )}
                       </td>
 
                       {/* Added By / Salesperson */}
                       <td className="py-4 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
-                          <User className="w-3.5 h-3.5 text-indigo-500" />
+                        <div className="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
+                          <User className="w-3.5 h-3.5 text-blue-500" />
                           <span className="font-semibold">{item.createdBy?.name || "Sales Team"}</span>
                         </div>
                       </td>
@@ -814,22 +844,23 @@ export default function ClientWebsitesPage() {
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => setViewDetailsItem(item)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-blue-600 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-all"
                             title="View Full Profile"
                           >
                             <FileText className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => openEditModal(item)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-blue-600 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-all"
                             title="Edit Record"
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => handleDelete(item.id, item.clientName)}
+                            type="button"
+                            onClick={() => setDeleteTarget({ id: item.id, name: item.clientName })}
                             disabled={deletingId === item.id}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-all"
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-all"
                             title="Delete Record"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -856,7 +887,7 @@ export default function ClientWebsitesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* 1. Client Name */}
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-bold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-bold block mb-1.5">
                 Client Name <span className="text-rose-500">*</span>
               </label>
               <input
@@ -865,14 +896,14 @@ export default function ClientWebsitesPage() {
                 value={formData.clientName}
                 onChange={(e) => setFormData({ ...formData, clientName: e.target.value })}
                 placeholder="e.g. Acme Innovations Corp"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none font-medium text-slate-900 dark:text-slate-100"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 focus:ring-2 focus:ring-blue-500 outline-none font-medium text-zinc-900 dark:text-zinc-100"
               />
             </div>
 
             {/* 2. Mobile Number */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-slate-700 dark:text-slate-300 font-bold">
+                <label className="text-zinc-700 dark:text-zinc-300 font-bold">
                   Mobile Number <span className="text-rose-500">*</span>
                 </label>
                 <span
@@ -881,7 +912,7 @@ export default function ClientWebsitesPage() {
                       ? "text-emerald-500"
                       : formData.mobileNumber.length > 0
                       ? "text-amber-500"
-                      : "text-slate-400"
+                      : "text-zinc-400"
                   }`}
                 >
                   {formData.mobileNumber.length}/10 digits
@@ -897,12 +928,12 @@ export default function ClientWebsitesPage() {
                   setFormData({ ...formData, mobileNumber: val });
                 }}
                 placeholder="e.g. 9876543210"
-                className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border text-xs focus:ring-2 outline-none font-medium text-slate-900 dark:text-slate-100 font-mono transition-colors ${
+                className={`w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border text-xs focus:ring-2 outline-none font-medium text-zinc-900 dark:text-zinc-100 font-mono transition-colors ${
                   formData.mobileNumber.length === 10
                     ? "border-emerald-500/60 focus:ring-emerald-500"
                     : formData.mobileNumber.length > 0
                     ? "border-amber-500/60 focus:ring-amber-500"
-                    : "border-slate-200 dark:border-slate-700 focus:ring-indigo-500"
+                    : "border-zinc-200 dark:border-zinc-700 focus:ring-blue-500"
                 }`}
               />
               {formData.mobileNumber.length > 0 && formData.mobileNumber.length < 10 && (
@@ -921,8 +952,8 @@ export default function ClientWebsitesPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* 3. Date of Development */}
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-bold block mb-1.5 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-indigo-500" />
+              <label className="text-zinc-700 dark:text-zinc-300 font-bold block mb-1.5 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-blue-500" />
                 <span>Date of Development</span>
               </label>
               <PremiumDatePicker
@@ -940,8 +971,8 @@ export default function ClientWebsitesPage() {
 
             {/* 4. Website Link */}
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-bold block mb-1.5 flex items-center gap-1.5">
-                <Globe className="w-3.5 h-3.5 text-indigo-500" />
+              <label className="text-zinc-700 dark:text-zinc-300 font-bold block mb-1.5 flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-blue-500" />
                 <span>Website Link</span>
               </label>
               <input
@@ -949,15 +980,15 @@ export default function ClientWebsitesPage() {
                 value={formData.websiteLink}
                 onChange={(e) => setFormData({ ...formData, websiteLink: e.target.value })}
                 placeholder="e.g. https://www.clientwebsite.com"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none font-medium text-slate-900 dark:text-slate-100 font-mono"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 focus:ring-2 focus:ring-blue-500 outline-none font-medium text-zinc-900 dark:text-zinc-100 font-mono"
               />
             </div>
           </div>
 
           {/* 5. Website Details */}
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-bold block mb-1.5 flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-indigo-500" />
+            <label className="text-zinc-700 dark:text-zinc-300 font-bold block mb-1.5 flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5 text-blue-500" />
               <span>Website Details & Tech Scope</span>
             </label>
             <textarea
@@ -965,13 +996,13 @@ export default function ClientWebsitesPage() {
               value={formData.websiteDetails}
               onChange={(e) => setFormData({ ...formData, websiteDetails: e.target.value })}
               placeholder="e.g. Next.js corporate portal with payment gateway, CMS blog, multi-lingual support, and SEO setup."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none font-medium text-slate-900 dark:text-slate-100 resize-none"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 focus:ring-2 focus:ring-blue-500 outline-none font-medium text-zinc-900 dark:text-zinc-100 resize-none"
             />
           </div>
 
           {/* 6. Price */}
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-bold block mb-1.5 flex items-center gap-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-bold block mb-1.5 flex items-center gap-1.5">
               <IndianRupee className="w-3.5 h-3.5 text-emerald-500" />
               <span>Development Price (₹)</span>
             </label>
@@ -982,12 +1013,12 @@ export default function ClientWebsitesPage() {
               value={formData.price}
               onChange={(e) => setFormData({ ...formData, price: e.target.value })}
               placeholder="e.g. 75000"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none font-bold text-slate-900 dark:text-slate-100 font-mono"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 focus:ring-2 focus:ring-blue-500 outline-none font-bold text-zinc-900 dark:text-zinc-100 font-mono"
             />
           </div>
 
           {/* Server / Hosting Purchase Checkbox */}
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 transition-all">
+          <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 transition-all">
             <label htmlFor="hasServerCheckbox" className="flex items-center justify-between cursor-pointer select-none">
               <div className="flex items-center gap-2.5">
                 <input
@@ -1000,11 +1031,11 @@ export default function ClientWebsitesPage() {
                       hasServer: e.target.checked,
                     })
                   }
-                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500 cursor-pointer accent-sky-600"
+                  className="w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 text-sky-600 focus:ring-sky-500 cursor-pointer accent-sky-600"
                 />
                 <div className="flex items-center gap-1.5">
                   <Server className="w-3.5 h-3.5 text-sky-500" />
-                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                  <span className="font-bold text-zinc-800 dark:text-zinc-200">
                     Client purchased Server / Hosting from us?
                   </span>
                 </div>
@@ -1013,24 +1044,24 @@ export default function ClientWebsitesPage() {
                 className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full transition-colors ${
                   formData.hasServer
                     ? "bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-800"
-                    : "bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
+                    : "bg-zinc-200/80 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400"
                 }`}
               >
                 {formData.hasServer ? "Yes (Add Details)" : "No"}
               </span>
             </label>
-            <p className="text-[10px] text-slate-400 mt-1 ml-6.5">
+            <p className="text-[10px] text-zinc-400 mt-1 ml-6.5">
               Check this if the client bought server hosting from us to configure renewal date and price.
             </p>
           </div>
 
           {/* Conditional Server Renewal Section */}
           {formData.hasServer && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-sky-50/40 dark:bg-sky-950/20 border border-sky-200/80 dark:border-sky-800/60 animate-in fade-in slide-in-from-top-1 duration-200">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-lg bg-sky-50/40 dark:bg-sky-950/20 border border-sky-200/80 dark:border-sky-800/60 animate-in fade-in slide-in-from-top-1 duration-200">
               {/* 7. Server Date */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-slate-700 dark:text-slate-300 font-bold flex items-center gap-1.5">
+                  <label className="text-zinc-700 dark:text-zinc-300 font-bold flex items-center gap-1.5">
                     <Server className="w-3.5 h-3.5 text-sky-500" />
                     <span>Server Renewal Date</span>
                   </label>
@@ -1059,7 +1090,6 @@ export default function ClientWebsitesPage() {
                       className="text-[10px] text-sky-600 dark:text-sky-400 hover:text-sky-500 font-bold hover:underline flex items-center gap-1"
                       title="Set to the next upcoming annual anniversary based on development date"
                     >
-                      <Sparkles className="w-3 h-3 text-amber-500" />
                       <span>Next Active Cycle</span>
                     </button>
                   )}
@@ -1078,12 +1108,12 @@ export default function ClientWebsitesPage() {
                     { label: "+2 Years", monthsOffset: 24 },
                   ]}
                 />
-                <span className="text-[10px] text-slate-400 mt-1 block">Date when hosting/domain renewal is due</span>
+                <span className="text-[10px] text-zinc-400 mt-1 block">Date when hosting/domain renewal is due</span>
               </div>
 
               {/* 8. Server Price */}
               <div>
-                <label className="text-slate-700 dark:text-slate-300 font-bold block mb-1.5 flex items-center gap-1.5">
+                <label className="text-zinc-700 dark:text-zinc-300 font-bold block mb-1.5 flex items-center gap-1.5">
                   <IndianRupee className="w-3.5 h-3.5 text-sky-500" />
                   <span>Server Renewal Price (₹)</span>
                 </label>
@@ -1094,9 +1124,9 @@ export default function ClientWebsitesPage() {
                   value={formData.serverPrice}
                   onChange={(e) => setFormData({ ...formData, serverPrice: e.target.value })}
                   placeholder="e.g. 5000"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-sky-500 outline-none font-bold text-slate-900 dark:text-slate-100 font-mono"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 focus:ring-2 focus:ring-sky-500 outline-none font-bold text-zinc-900 dark:text-zinc-100 font-mono"
                 />
-                <span className="text-[10px] text-slate-400 mt-1 block">Annual hosting or maintenance cost</span>
+                <span className="text-[10px] text-zinc-400 mt-1 block">Annual hosting or maintenance cost</span>
               </div>
 
               {/* Alert if selected server date is in the past */}
@@ -1129,7 +1159,7 @@ export default function ClientWebsitesPage() {
                         showToast(`✓ Advanced renewal date to: ${formatDateDisplay(nextVal)}`, "success");
                       }
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] shadow-sm transition-all whitespace-nowrap active:scale-95"
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] shadow-sm transition-all whitespace-nowrap"
                   >
                     Advance to Next Cycle (+1 Year)
                   </button>
@@ -1142,14 +1172,14 @@ export default function ClientWebsitesPage() {
             <button
               type="button"
               onClick={() => setIsAddEditOpen(false)}
-              className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs hover:bg-slate-200 transition-colors"
+              className="px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-bold text-xs hover:bg-zinc-200 transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md transition-all active:scale-95 flex items-center gap-2"
+              className="px-5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs transition-all flex items-center gap-2"
             >
               {isSubmitting ? (
                 <>
@@ -1177,19 +1207,19 @@ export default function ClientWebsitesPage() {
         >
           <div className="space-y-5 text-xs pb-4">
             {/* Quick action bar */}
-            <div className="p-4 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 flex items-center justify-between flex-wrap gap-3">
+            <div className="p-4 rounded-lg bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 flex items-center justify-between flex-wrap gap-3">
               <div className="space-y-0.5">
-                <span className="text-[10px] uppercase font-bold text-indigo-600 dark:text-indigo-400 font-mono">
+                <span className="text-[10px] uppercase font-bold text-blue-600 dark:text-blue-400 font-mono">
                   Primary Client Contact
                 </span>
-                <div className="text-base font-bold text-slate-900 dark:text-slate-100 font-mono">
+                <div className="text-base font-bold text-zinc-900 dark:text-zinc-100 font-mono">
                   {viewDetailsItem.mobileNumber}
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <a
                   href={`tel:${viewDetailsItem.mobileNumber}`}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-bold flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-bold flex items-center gap-1.5"
                 >
                   <Phone className="w-3.5 h-3.5" /> Call
                 </a>
@@ -1206,34 +1236,34 @@ export default function ClientWebsitesPage() {
 
             {/* Information Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
-                <span className="text-slate-400 font-bold text-[10px] uppercase tracking-wider block">
+              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 space-y-1">
+                <span className="text-zinc-400 font-bold text-[10px] uppercase tracking-wider block">
                   Date of Development
                 </span>
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono">
+                <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
                   {formatDateDisplay(viewDetailsItem.dateOfDevelopment)}
                 </span>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
-                <span className="text-slate-400 font-bold text-[10px] uppercase tracking-wider block">
+              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 space-y-1">
+                <span className="text-zinc-400 font-bold text-[10px] uppercase tracking-wider block">
                   Development Price
                 </span>
-                <span className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400 font-mono">
+                <span className="text-sm font-semibold text-blue-600 dark:text-blue-400 font-mono">
                   ₹{(viewDetailsItem.price || 0).toLocaleString("en-IN")}
                 </span>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
+              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400 font-bold text-[10px] uppercase tracking-wider block">
+                  <span className="text-zinc-400 font-bold text-[10px] uppercase tracking-wider block">
                     Server Renewal Date
                   </span>
                   {viewDetailsItem.serverDate && getServerDateStatus(viewDetailsItem.serverDate).isExpired && (
                     <button
                       type="button"
                       onClick={() => handleQuickRenew(viewDetailsItem)}
-                      className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+                      className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
                     >
                       <RefreshCw className="w-2.5 h-2.5" />
                       <span>Renew (+1 Year)</span>
@@ -1241,7 +1271,7 @@ export default function ClientWebsitesPage() {
                   )}
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono">
+                  <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
                     {formatDateDisplay(viewDetailsItem.serverDate)}
                   </span>
                   {viewDetailsItem.serverDate && (
@@ -1256,39 +1286,36 @@ export default function ClientWebsitesPage() {
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
-                <span className="text-slate-400 font-bold text-[10px] uppercase tracking-wider block">
+              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 space-y-1">
+                <span className="text-zinc-400 font-bold text-[10px] uppercase tracking-wider block">
                   Server Hosting Price
                 </span>
-                <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">
+                <span className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 font-mono">
                   ₹{(viewDetailsItem.serverPrice || 0).toLocaleString("en-IN")}
                 </span>
               </div>
             </div>
 
             {/* Website Link */}
-            {viewDetailsItem.websiteLink && (
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
-                <span className="text-slate-400 font-bold text-[10px] uppercase tracking-wider block">
+            {toSafeWebsiteUrl(viewDetailsItem.websiteLink) && (
+              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 space-y-2">
+                <span className="text-zinc-400 font-bold text-[10px] uppercase tracking-wider block">
                   Website URL
                 </span>
                 <div className="flex items-center justify-between gap-3">
                   <a
-                    href={
-                      viewDetailsItem.websiteLink.startsWith("http")
-                        ? viewDetailsItem.websiteLink
-                        : `https://${viewDetailsItem.websiteLink}`
-                    }
+                    href={toSafeWebsiteUrl(viewDetailsItem.websiteLink)!}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1.5 break-all"
+                    className="font-mono text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1.5 break-all"
                   >
                     <span>{viewDetailsItem.websiteLink}</span>
                     <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   </a>
                   <button
+                    type="button"
                     onClick={() => copyToClipboard(viewDetailsItem.websiteLink!, "Website URL")}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600"
+                    className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:text-blue-600"
                     title="Copy URL"
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -1298,23 +1325,33 @@ export default function ClientWebsitesPage() {
             )}
 
             {/* Scope Details */}
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-1.5">
-              <span className="text-slate-400 font-bold text-[10px] uppercase tracking-wider block">
+            <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700/80 space-y-1.5">
+              <span className="text-zinc-400 font-bold text-[10px] uppercase tracking-wider block">
                 Website Scope & Technical Details
               </span>
-              <p className="text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap font-sans">
+              <p className="text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap font-sans">
                 {viewDetailsItem.websiteDetails || "No specific details logged for this record."}
               </p>
             </div>
 
             {/* Audit info */}
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-400 font-mono">
+            <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between text-[11px] text-zinc-400 font-mono">
               <span>Added by: {viewDetailsItem.createdBy?.name || "Sales Team"}</span>
               <span>Logged on: {new Date(viewDetailsItem.createdAt).toLocaleString()}</span>
             </div>
           </div>
         </BottomSheet>
       )}
+
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={executeDelete}
+        title="Delete Client Website Record"
+        message={`Are you sure you want to delete website details for "${deleteTarget?.name || ""}"? This cannot be undone.`}
+        confirmText="Yes, delete record"
+        isDestructive={true}
+      />
     </div>
   );
 }

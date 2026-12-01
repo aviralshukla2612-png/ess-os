@@ -9,6 +9,26 @@ const config: Config = {
   darkMode: "class",
   theme: {
     extend: {
+      fontFamily: {
+        sans: [
+          "var(--font-geist-sans)",
+          "ui-sans-serif",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "Segoe UI",
+          "sans-serif",
+        ],
+        mono: [
+          "var(--font-geist-mono)",
+          "ui-monospace",
+          "SFMono-Regular",
+          "Menlo",
+          "Monaco",
+          "Consolas",
+          "monospace",
+        ],
+      },
       colors: {
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
@@ -36,6 +56,10 @@ const config: Config = {
           DEFAULT: "hsl(var(--accent))",
           foreground: "hsl(var(--accent-foreground))",
         },
+        brand: {
+          DEFAULT: "hsl(var(--brand))",
+          foreground: "hsl(var(--brand-foreground))",
+        },
         destructive: {
           DEFAULT: "hsl(var(--destructive))",
           foreground: "hsl(var(--destructive-foreground))",
@@ -43,20 +67,6 @@ const config: Config = {
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
-        ess: {
-          50: "#fffbe6",
-          100: "#fff1b8",
-          200: "#ffe58f",
-          300: "#ffd666",
-          400: "#ffc069",
-          500: "#fa8c16",
-          600: "#d46b08",
-          700: "#ad4e00",
-          800: "#873800",
-          900: "#612500",
-          gold: "#d4af37",
-          goldHover: "#b89628",
-        },
       },
       borderRadius: {
         lg: "var(--radius)",
@@ -64,12 +74,12 @@ const config: Config = {
         sm: "calc(var(--radius) - 4px)",
       },
       boxShadow: {
-        glass: "0 8px 32px 0 rgba(0, 0, 0, 0.37)",
-        glow: "0 0 20px rgba(212, 175, 55, 0.25)",
-        card: "0 4px 20px -2px rgba(0, 0, 0, 0.4)",
+        xs: "0 1px 2px 0 rgba(9, 9, 11, 0.04)",
+        elevated: "0 8px 24px -6px rgba(9, 9, 11, 0.12), 0 2px 6px -2px rgba(9, 9, 11, 0.06)",
       },
     },
   },
   plugins: [],
 };
+
 export default config;

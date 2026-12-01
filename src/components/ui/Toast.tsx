@@ -40,27 +40,33 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   };
 
   const toastContainer = mounted ? (
-    <div className="fixed bottom-16 md:bottom-6 right-4 z-[120] flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+    <div className="fixed bottom-16 md:bottom-5 right-4 z-[120] flex flex-col gap-2 max-w-sm w-full pointer-events-none">
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className={`pointer-events-auto flex items-center justify-between p-3.5 rounded-2xl shadow-2xl border text-xs font-semibold backdrop-blur-xl animate-slide-up transition-all ${
-            toast.type === "success"
-              ? "bg-slate-900/95 dark:bg-slate-100/95 text-white dark:text-slate-900 border-slate-800 dark:border-slate-200"
-              : toast.type === "error"
-              ? "bg-rose-950/95 text-white border-rose-800/80"
-              : "bg-slate-900/95 text-white border-slate-800"
+          className={`pointer-events-auto flex items-center justify-between px-3.5 py-2.5 rounded-lg shadow-elevated border text-xs font-medium animate-slide-up ${
+            toast.type === "error"
+              ? "bg-red-950 text-red-50 border-red-800"
+              : "bg-zinc-900 dark:bg-zinc-100 text-zinc-50 dark:text-zinc-900 border-zinc-800 dark:border-zinc-200"
           }`}
         >
-          <div className="flex items-center gap-2.5">
-            {toast.type === "success" && <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />}
-            {toast.type === "error" && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />}
-            {toast.type === "info" && <Info className="w-4 h-4 text-cyan-400 shrink-0" />}
-            <span>{toast.message}</span>
+          <div className="flex items-center gap-2 min-w-0">
+            {toast.type === "success" && (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
+            )}
+            {toast.type === "error" && (
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            )}
+            {toast.type === "info" && (
+              <Info className="w-4 h-4 text-blue-400 dark:text-blue-600 shrink-0" />
+            )}
+            <span className="leading-snug">{toast.message}</span>
           </div>
           <button
+            type="button"
             onClick={() => removeToast(toast.id)}
-            className="p-1 text-slate-400 hover:text-white dark:hover:text-slate-900 transition-colors ml-2 shrink-0"
+            aria-label="Dismiss notification"
+            className="p-1 text-zinc-400 hover:text-white dark:hover:text-zinc-900 transition-colors ml-2 shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>

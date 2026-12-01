@@ -1,103 +1,205 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth-options";
+import { requireAuth, requireRole } from "@/lib/auth";
 import { notifyAdmins } from "@/lib/notifications";
+import { parsePaginationParams } from "@/lib/validations";
+import { z } from "zod";
+
+const createLeaveSchema = z
+  .object({
+    leaveType: z.enum(["SICK", "CASUAL", "PAID"]),
+    startDate: z.string().trim().refine((v) => !Number.isNaN(new Date(v).getTime()), "Invalid startDate"),
+    endDate: z.string().trim().refine((v) => !Number.isNaN(new Date(v).getTime()), "Invalid endDate"),
+    days: z.coerce.number().finite().positive("Leave duration must be greater than 0").max(365),
+    reason: z.string().trim().min(3, "Reason is required").max(1000),
+  })
+  .refine((d) => new Date(d.startDate) <= new Date(d.endDate), {
+    message: "End date must be on or after start date",
+    path: ["endDate"],
+  });
 
 export async function GET(req: Request) {
+  const authRes = await requireAuth();
+  if (authRes instanceof NextResponse) return authRes;
+
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+  }
+
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 50, 100);
+    const requestedEmployeeId = searchParams.get("employeeId")?.trim();
+    const isAdmin =
+      authRes.activeRole === "OWNER" ||
+      (authRes.activeRole === "SUB_ADMIN" && authRes.subAdminPermissions.includes("leave-requests"));
+
+    // IDOR fix: Non-admin may ONLY query their own employeeId
+    if (!isAdmin) {
+      if (!authRes.employeeId) {
+        return NextResponse.json({ success: false, error: "Employee profile not found" }, { status: 403 });
+      }
+      if (requestedEmployeeId && requestedEmployeeId !== authRes.employeeId) {
+        return NextResponse.json(
+          { success: false, error: "Forbidden: You can only view your own leave records" },
+          { status: 403 }
+        );
+      }
     }
-    const { searchParams } = new URL(req.url);
-    const employeeId = searchParams.get("employeeId");
 
-    let leaves: any[] = [];
-    let employeeBalances = null;
+    const effectiveEmployeeId = isAdmin ? requestedEmployeeId || null : authRes.employeeId!;
 
-    if (employeeId) {
-      // Get for specific employee
-      leaves = await prisma.leaveRequest.findMany({
-        where: { employeeId },
-        orderBy: { createdAt: 'desc' },
-        include: {
-          approvedBy: { select: { name: true } }
-        }
+    if (effectiveEmployeeId) {
+      const [total, leaves, employeeBalances] = await Promise.all([
+        prisma.leaveRequest.count({ where: { employeeId: effectiveEmployeeId } }),
+        prisma.leaveRequest.findMany({
+          where: { employeeId: effectiveEmployeeId },
+          orderBy: { createdAt: "desc" },
+          skip,
+          take: limit,
+          include: { approvedBy: { select: { name: true } } },
+        }),
+        prisma.employee.findUnique({
+          where: { id: effectiveEmployeeId },
+          select: {
+            sickLeaveTotal: true,
+            sickLeaveUsed: true,
+            casualLeaveTotal: true,
+            casualLeaveUsed: true,
+            paidLeaveTotal: true,
+            paidLeaveUsed: true,
+          },
+        }),
+      ]);
+
+      return NextResponse.json({
+        success: true,
+        data: { leaves, balances: employeeBalances },
+        pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
       });
-      employeeBalances = await prisma.employee.findUnique({
-        where: { id: employeeId },
-        select: {
-          sickLeaveTotal: true, sickLeaveUsed: true,
-          casualLeaveTotal: true, casualLeaveUsed: true,
-          paidLeaveTotal: true, paidLeaveUsed: true,
-        }
-      });
-    } else if (session.user.role === "OWNER" || (session.user.role === "SUB_ADMIN" && session.user.permissions?.includes("leave-requests"))) {
-      // Get all for owner or permitted sub-admin
-      leaves = await prisma.leaveRequest.findMany({
-        orderBy: { createdAt: 'desc' },
+    }
+
+    const [total, leaves] = await Promise.all([
+      prisma.leaveRequest.count(),
+      prisma.leaveRequest.findMany({
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
         include: {
           employee: {
-            include: { user: { select: { name: true, email: true, avatarUrl: true } } }
+            select: {
+              id: true,
+              employeeIdCode: true,
+              user: { select: { name: true, email: true, avatarUrl: true, department: true } },
+            },
           },
-          approvedBy: { select: { name: true } }
-        }
-      });
-    }
+          approvedBy: { select: { name: true } },
+        },
+      }),
+    ]);
 
-    return NextResponse.json({ success: true, data: { leaves, balances: employeeBalances } });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({
+      success: true,
+      data: { leaves, balances: null },
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  } catch (error) {
+    console.error("GET /api/attendance/leave error:", error);
+    return NextResponse.json({ success: false, error: "Failed to fetch leave requests" }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const authRes = await requireAuth();
+  if (authRes instanceof NextResponse) return authRes;
+
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+  }
+
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    const rawBody = await req.json().catch(() => null);
+    const parsed = createLeaveSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid leave application" },
+        { status: 400 }
+      );
     }
 
-    const { employeeId, leaveType, startDate, endDate, days, reason } = await req.json();
+    // Derive employeeId strictly from authenticated session (never trust body.employeeId)
+    const employee = await prisma.employee.findFirst({
+      where: authRes.employeeId ? { id: authRes.employeeId } : { userId: authRes.id },
+      select: {
+        id: true,
+        sickLeaveTotal: true,
+        sickLeaveUsed: true,
+        casualLeaveTotal: true,
+        casualLeaveUsed: true,
+        paidLeaveTotal: true,
+        paidLeaveUsed: true,
+        user: { select: { name: true } },
+      },
+    });
 
-    if (!employeeId || !leaveType || !startDate || !endDate || !reason) {
-      return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 });
+    if (!employee) {
+      return NextResponse.json(
+        { success: false, error: "No employee profile linked to your account" },
+        { status: 403 }
+      );
+    }
+
+    const { leaveType, startDate, endDate, days, reason } = parsed.data;
+
+    // Validate days does not exceed calendar span (+0.5 tolerance for half-day)
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    const calendarSpanDays = Math.floor((end.getTime() - start.getTime()) / 86_400_000) + 1;
+    if (days > calendarSpanDays) {
+      return NextResponse.json(
+        { success: false, error: `Requested days (${days}) cannot exceed selected date range (${calendarSpanDays} day(s)).` },
+        { status: 400 }
+      );
+    }
+
+    // Check remaining quota
+    const remaining =
+      leaveType === "SICK"
+        ? employee.sickLeaveTotal - employee.sickLeaveUsed
+        : leaveType === "CASUAL"
+          ? employee.casualLeaveTotal - employee.casualLeaveUsed
+          : employee.paidLeaveTotal - employee.paidLeaveUsed;
+
+    if (days > remaining) {
+      return NextResponse.json(
+        { success: false, error: `Insufficient ${leaveType.toLowerCase()} leave balance (remaining: ${remaining} day(s)).` },
+        { status: 400 }
+      );
     }
 
     const newLeave = await prisma.leaveRequest.create({
       data: {
-        employeeId,
+        employeeId: employee.id,
         leaveType,
-        startDate: new Date(startDate),
-        endDate: new Date(endDate),
-        days: parseFloat(days),
-        reason
-      }
+        startDate: start,
+        endDate: end,
+        days,
+        reason,
+      },
     });
 
-    // Notify all admins/owners about the new leave application
-    const employee = await prisma.employee.findUnique({
-      where: { id: employeeId },
-      include: { user: true }
-    });
-    const empName = employee?.user?.name || "An employee";
+    const empName = employee.user?.name || authRes.name;
     notifyAdmins({
-      title: `📅 New Leave Request: ${empName}`,
+      title: `New Leave Request: ${empName}`,
       message: `${empName} applied for ${days} day(s) of ${leaveType} leave. Reason: "${reason}".`,
-      linkUrl: "/attendance",
+      linkUrl: "/leave-requests",
       type: "LEAVE_REQUEST",
       urgency: "HIGH",
-      metadata: {
-        employeeId,
-        leaveType,
-        days: String(days),
-        reason,
-      }
-    }).catch((err) => console.error("Admin notification error on leave request:", err));
+      metadata: { employeeId: employee.id, leaveType, days: String(days) },
+    }).catch(() => {});
 
-    return NextResponse.json({ success: true, data: newLeave });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: true, data: newLeave }, { status: 201 });
+  } catch (error) {
+    console.error("POST /api/attendance/leave error:", error);
+    return NextResponse.json({ success: false, error: "Failed to submit leave request" }, { status: 500 });
   }
 }

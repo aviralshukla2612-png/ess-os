@@ -1,31 +1,38 @@
-$server = "root@187.127.158.24"
-$remotePath = "/vps"
-$zipFile = "ess-os.zip"
+param (
+    [Parameter(Mandatory = $true)]
+    [string]$ServerHost,
+    [string]$RemotePath = "/vps",
+    [string]$ZipFile = "ess-os-release.zip"
+)
 
-Write-Host "Creating deployment archive (ignoring node_modules and .next)..."
-# Use compress-archive but exclude folders
-# We'll use a temporary folder for staging
-$tempDir = Join-Path $env:TEMP "ess-os-deploy"
-If (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
-New-Item -ItemType Directory -Path $tempDir | Out-Null
+$ErrorActionPreference = "Stop"
 
-Write-Host "Copying files to staging..."
-# Robocopy is perfect for this
-robocopy . $tempDir /MIR /XD node_modules .next .git .env /XF *.zip deploy.ps1 > $null
+Write-Host "Creating clean deployment archive (excluding secrets, databases, and build caches)..."
+$tempDir = Join-Path $env:TEMP "ess-os-deploy-$(Get-Date -Format 'yyyyMMddHHmmss')"
+New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
-Write-Host "Zipping..."
-Compress-Archive -Path "$tempDir\*" -DestinationPath $zipFile -Force
+try {
+    robocopy . $tempDir /MIR `
+        /XD node_modules .next .git production-data backups playwright-report test-results scratch `
+        /XF .env ".env.*" "*.zip" "*.db" "*.db-wal" "*.db-shm" deploy.ps1 | Out-Null
 
-Write-Host "Uploading to VPS ($server)... You will be prompted for your SSH password."
-scp $zipFile "${server}:${remotePath}/"
+    if ($LASTEXITCODE -ge 8) {
+        throw "Robocopy failed with exit code $LASTEXITCODE"
+    }
 
-Write-Host "Upload complete. Cleaning up..."
-Remove-Item $zipFile
-Remove-Item -Recurse -Force $tempDir
+    if (Test-Path $ZipFile) { Remove-Item $ZipFile -Force }
+    Compress-Archive -Path "$tempDir\*" -DestinationPath $ZipFile -Force
 
-Write-Host ""
-Write-Host "Done! Now go to your SSH terminal and run:"
-Write-Host "cd /vps"
-Write-Host "unzip ess-os.zip -d ess-os"
-Write-Host "cd ess-os"
-Write-Host "docker compose up -d --build"
+    Write-Host "Uploading release archive to ${ServerHost}:${RemotePath}/ ..."
+    scp $ZipFile "${ServerHost}:${RemotePath}/"
+
+    Write-Host ""
+    Write-Host "Upload complete. Next steps on server:" -ForegroundColor Green
+    Write-Host "  cd $RemotePath"
+    Write-Host "  ./ess-os/scripts/backup.sh"
+    Write-Host "  unzip -o $ZipFile -d ess-os"
+    Write-Host "  cd ess-os && docker compose up -d --build"
+} finally {
+    if (Test-Path $ZipFile) { Remove-Item $ZipFile -Force }
+    if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir }
+}

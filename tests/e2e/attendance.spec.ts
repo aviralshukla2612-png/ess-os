@@ -1,7 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 
 const authenticate = async (page: Page, email: string) => {
-  await page.goto('/ess-crm/login');
+  await page.goto('/crmtesting/login');
   await page.getByPlaceholder('dev.patel@esscompany.com').clear();
   await page.getByPlaceholder('dev.patel@esscompany.com').pressSequentially(email, { delay: 10 });
   await page.getByPlaceholder('Enter your password').clear();
@@ -14,7 +14,7 @@ const authenticate = async (page: Page, email: string) => {
   await page.click('button[type="submit"]');
   await callbackPromise;
 
-  const sessionRes = await page.request.get('/ess-crm/api/auth/session');
+  const sessionRes = await page.request.get('/crmtesting/api/auth/session');
   expect(sessionRes.status()).toBe(200);
 };
 
@@ -24,7 +24,7 @@ test.describe('ATTENDANCE Workflow', () => {
   });
 
   test('Employee attendance flow (Working -> Break -> Resume -> Punch Out)', async ({ page }) => {
-    await page.goto('/ess-crm/attendance');
+    await page.goto('/crmtesting/attendance');
     await page.waitForLoadState('networkidle');
     await expect(page.locator('text=ESS Work Clock')).toBeVisible({ timeout: 10000 });
 

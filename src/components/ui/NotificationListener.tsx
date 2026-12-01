@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useRef, useCallback } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { requestForToken, onMessageListener } from "@/lib/firebase";
+import { apiUrl, BASE_PATH } from "@/lib/config";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Coffee,
@@ -11,28 +12,26 @@ import {
   LogIn,
   LogOut,
   Clock,
-  Sparkles,
   Calendar,
   Utensils,
-  AlertCircle,
   X,
   ExternalLink,
   Bell,
-  CheckCircle2,
 } from "lucide-react";
 
 function playNotificationChime() {
   if (typeof window === "undefined") return;
   try {
-    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+    const AudioContextClass =
+      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextClass) return;
     const ctx = new AudioContextClass();
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
     osc.type = "sine";
-    osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12); // A5
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
 
     gain.gain.setValueAtTime(0.15, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
@@ -42,7 +41,7 @@ function playNotificationChime() {
     osc.start();
     osc.stop(ctx.currentTime + 0.35);
   } catch {
-    // Autoplay restrictions may silence sound if no interaction yet
+    // Autoplay policies may block audio before interaction
   }
 }
 
@@ -50,26 +49,12 @@ function showDesktopAlert(title: string, message: string, linkUrl?: string) {
   if (typeof window === "undefined" || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
 
-  const iconUrl = `${window.location.origin}/crmtesting/ess-logo.png`;
+  const iconUrl = `${window.location.origin}${BASE_PATH}/ess-logo.png`;
   const resolvedLink = linkUrl
-    ? linkUrl.startsWith("/crmtesting")
+    ? linkUrl.startsWith(BASE_PATH)
       ? linkUrl
-      : `/crmtesting${linkUrl.startsWith("/") ? "" : "/"}${linkUrl}`
-    : "/crmtesting/attendance";
-
-  // Flash browser tab title
-  if (typeof document !== "undefined" && document.hidden) {
-    const originalTitle = document.title;
-    let count = 0;
-    const interval = setInterval(() => {
-      document.title = count % 2 === 0 ? `🔔 ${title}` : originalTitle;
-      count++;
-      if (count > 20 || !document.hidden) {
-        clearInterval(interval);
-        document.title = originalTitle;
-      }
-    }, 1000);
-  }
+      : `${BASE_PATH}${linkUrl.startsWith("/") ? "" : "/"}${linkUrl}`
+    : `${BASE_PATH}/attendance`;
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.ready
@@ -78,11 +63,9 @@ function showDesktopAlert(title: string, message: string, linkUrl?: string) {
           body: message,
           icon: iconUrl,
           badge: iconUrl,
-          requireInteraction: true,
           tag: `ess-alert-${Date.now()}`,
-          renotify: true,
           data: { url: resolvedLink },
-        } as any);
+        } as NotificationOptions);
       })
       .catch(() => fallbackWindowNotification());
   } else {
@@ -95,17 +78,27 @@ function showDesktopAlert(title: string, message: string, linkUrl?: string) {
         body: message,
         icon: iconUrl,
         badge: iconUrl,
-        requireInteraction: true,
         tag: `ess-alert-${Date.now()}`,
       });
       notif.onclick = () => {
         window.focus();
         window.location.href = resolvedLink;
       };
-    } catch (e) {
-      console.debug("Window notification error:", e);
+    } catch {
+      // ignore
     }
   }
+}
+
+function getActionLabel(linkUrl?: string): string {
+  if (!linkUrl) return "View Details";
+  if (linkUrl.includes("leave")) return "View Leave Request";
+  if (linkUrl.includes("kyc")) return "Review KYC";
+  if (linkUrl.includes("lead")) return "View Lead";
+  if (linkUrl.includes("project")) return "View Project";
+  if (linkUrl.includes("finance") || linkUrl.includes("invoice")) return "View Finance";
+  if (linkUrl.includes("attendance")) return "View Attendance";
+  return "Open Notification";
 }
 
 interface LiveToastNotification {
@@ -114,7 +107,6 @@ interface LiveToastNotification {
   message: string;
   linkUrl?: string;
   type?: string;
-  createdAt?: string;
 }
 
 export function NotificationListener() {
@@ -125,137 +117,129 @@ export function NotificationListener() {
   const registeredTokenRef = useRef<string | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
   const isInitialMountRef = useRef<boolean>(true);
-  const dismissTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const triggerLiveAlert = (notif: LiveToastNotification) => {
-    // Clear any existing dismiss timer
-    if (dismissTimerRef.current) {
-      clearTimeout(dismissTimerRef.current);
-    }
+  const triggerLiveAlert = useCallback((notif: LiveToastNotification) => {
+    if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
 
     playNotificationChime();
     showDesktopAlert(notif.title, notif.message, notif.linkUrl);
     setLiveToast(notif);
 
-    // Auto-dismiss floating toast after 7 seconds
     dismissTimerRef.current = setTimeout(() => {
       setLiveToast(null);
     }, 7000);
-  };
+  }, []);
 
+  // Register FCM token ONLY if Notification permission was already explicitly granted
   useEffect(() => {
     if (!session?.user?.id) return;
 
-    // 1. Request FCM Token and register with backend
-    const setupFCM = async () => {
+    let unsubscribe: (() => void) | undefined;
+
+    const setupGrantedFCM = async () => {
+      if (
+        typeof window === "undefined" ||
+        !("Notification" in window) ||
+        Notification.permission !== "granted"
+      ) {
+        return;
+      }
+
       try {
         const token = await requestForToken();
         if (token && token !== registeredTokenRef.current) {
           registeredTokenRef.current = token;
-
-          try {
-            await fetch("/crmtesting/api/users/fcm-token", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token }),
-            });
-          } catch {
-            await fetch("/api/users/fcm-token", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token }),
-            });
-          }
+          await fetch(apiUrl("/api/users/fcm-token"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token }),
+          });
         }
       } catch (err) {
-        console.error("FCM Setup Failed", err);
+        console.debug("FCM setup skipped:", err);
       }
+
+      unsubscribe = onMessageListener((payload: any) => {
+        if (payload?.notification || payload?.data) {
+          const title = payload.notification?.title || payload.data?.title || "ESS OS Notification";
+          const message = payload.notification?.body || payload.data?.message || "";
+          const linkUrl = payload.data?.linkUrl || "/attendance";
+          const type = payload.data?.type || "";
+          const id = payload.messageId || Date.now().toString();
+
+          if (!seenIdsRef.current.has(id)) {
+            seenIdsRef.current.add(id);
+            triggerLiveAlert({ id, title, message, linkUrl, type });
+          }
+        }
+      });
     };
 
-    setupFCM();
+    setupGrantedFCM();
 
-    // 2. Listen for foreground FCM push messages
-    onMessageListener((payload: any) => {
-      if (payload?.notification || payload?.data) {
-        const title = payload.notification?.title || payload.data?.title || "ESS OS Notification";
-        const message = payload.notification?.body || payload.data?.message || "";
-        const linkUrl = payload.data?.linkUrl || "/attendance";
-        const type = payload.data?.type || "";
-        const id = payload.messageId || Date.now().toString();
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, [session?.user?.id, triggerLiveAlert]);
 
-        if (!seenIdsRef.current.has(id)) {
-          seenIdsRef.current.add(id);
-          triggerLiveAlert({ id, title, message, linkUrl, type });
-        }
-      }
-    });
-  }, [session?.user?.id]);
-
-  // 3. Real-Time Fast Polling (3 seconds) + Window Focus check
+  // Poll unread notifications every 30s (pauses when tab is hidden, syncs on focus)
   useEffect(() => {
     if (!session?.user?.id) return;
 
     const checkNotifications = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
-        const res = await fetch("/crmtesting/api/notifications/unread");
+        const res = await fetch(apiUrl("/api/notifications/unread"));
         if (!res.ok) return;
         const json = await res.json();
 
         if (json.success && Array.isArray(json.data)) {
-          const unreadList: any[] = json.data;
+          const unreadList = json.data as Array<{
+            id: string;
+            title: string;
+            message: string;
+            linkUrl?: string;
+            urgency?: string;
+          }>;
 
-          // On initial page load/mount:
-          // Just record the existing unread IDs so we DO NOT throw annoying popup modals on site open!
           if (isInitialMountRef.current) {
             unreadList.forEach((n) => seenIdsRef.current.add(n.id));
             isInitialMountRef.current = false;
             return;
           }
 
-          // On subsequent live polls: detect ANY brand new notification that arrived
           const brandNew = unreadList.filter((n) => !seenIdsRef.current.has(n.id));
           if (brandNew.length > 0) {
-            // Add all to seen set
             brandNew.forEach((n) => seenIdsRef.current.add(n.id));
-
-            // Display the newest incoming notification as a live floating alert
             const newest = brandNew[0];
             triggerLiveAlert({
               id: newest.id,
               title: newest.title,
               message: newest.message,
               linkUrl: newest.linkUrl,
-              type: newest.urgency || "ATTENDANCE",
+              type: newest.urgency || "INFO",
             });
           }
         }
-      } catch (error) {
-        // Silently ignore network interruptions/offline states
+      } catch {
+        // ignore transient network errors
       }
     };
 
-    // Immediate check on mount
     checkNotifications();
-
-    // Fast poll every 3 seconds for instant response when employee punches/breaks
-    const interval = setInterval(checkNotifications, 3000);
-
-    // Also trigger immediate check when user focuses the tab or window
-    const handleFocus = () => checkNotifications();
+    const interval = setInterval(checkNotifications, 30_000);
     const handleVisibility = () => {
       if (document.visibilityState === "visible") checkNotifications();
     };
-
-    window.addEventListener("focus", handleFocus);
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibility);
       if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
     };
-  }, [session?.user?.id]);
+  }, [session?.user?.id, triggerLiveAlert]);
 
   const dismissToast = async (markRead = true) => {
     if (!liveToast) return;
@@ -264,13 +248,13 @@ export function NotificationListener() {
 
     if (markRead) {
       try {
-        await fetch("/crmtesting/api/notifications/mark-read", {
+        await fetch(apiUrl("/api/notifications/mark-read"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ notificationIds: [target.id] }),
         });
-      } catch (e) {
-        console.error("Failed to mark read:", e);
+      } catch {
+        // ignore
       }
     }
   };
@@ -281,12 +265,13 @@ export function NotificationListener() {
     await dismissToast(true);
 
     if (linkUrl) {
-      const cleanPath = linkUrl.replace(/^\/crmtesting/, "") || "/attendance";
+      const cleanPath = linkUrl.startsWith(BASE_PATH)
+        ? linkUrl.slice(BASE_PATH.length) || "/attendance"
+        : linkUrl;
       router.push(cleanPath);
     }
   };
 
-  // Helper to determine theme and icon based on notification content
   const getThemeAndIcon = (notif: LiveToastNotification) => {
     const text = (notif.title + " " + notif.message).toLowerCase();
 
@@ -324,9 +309,9 @@ export function NotificationListener() {
     }
     if (text.includes("punch-out request")) {
       return {
-        icon: <Clock className="w-5 h-5 text-purple-400" />,
-        badgeBg: "bg-purple-500/20 border-purple-500/40 text-purple-300",
-        barColor: "bg-purple-500",
+        icon: <Clock className="w-5 h-5 text-zinc-400" />,
+        badgeBg: "bg-zinc-500/20 border-zinc-500/40 text-zinc-300",
+        barColor: "bg-zinc-500",
         label: "Early Punch-Out Request",
       };
     }
@@ -348,9 +333,9 @@ export function NotificationListener() {
     }
     if (text.includes("lead")) {
       return {
-        icon: <Sparkles className="w-5 h-5 text-indigo-400" />,
-        badgeBg: "bg-indigo-500/20 border-indigo-500/40 text-indigo-300",
-        barColor: "bg-indigo-500",
+        icon: <Bell className="w-5 h-5 text-blue-400" />,
+        badgeBg: "bg-blue-500/20 border-blue-500/40 text-blue-300",
+        barColor: "bg-blue-500",
         label: "New Lead",
       };
     }
@@ -376,18 +361,18 @@ export function NotificationListener() {
           {(() => {
             const { icon, badgeBg, barColor, label } = getThemeAndIcon(liveToast);
             return (
-              <div className="relative overflow-hidden rounded-2xl bg-slate-900/95 dark:bg-slate-950/95 border border-slate-700/80 shadow-2xl shadow-slate-950/40 text-slate-100 backdrop-blur-xl p-4 space-y-3">
-                {/* Accent top bar */}
+              <div className="relative overflow-hidden rounded-lg bg-zinc-900/95 dark:bg-zinc-950/95 border border-zinc-700/80 shadow-zinc-950/40 text-zinc-100 p-4 space-y-3">
                 <div className={`absolute top-0 left-0 right-0 h-1 ${barColor}`} />
 
-                {/* Header row */}
                 <div className="flex items-start justify-between gap-2.5 pt-0.5">
                   <div className="flex items-center gap-2">
-                    <div className="p-2 rounded-xl bg-slate-800/80 border border-slate-700/60 shrink-0">
+                    <div className="p-2 rounded-xl bg-zinc-800/80 border border-zinc-700/60 shrink-0">
                       {icon}
                     </div>
                     <div>
-                      <span className={`text-[10px] font-mono font-extrabold uppercase px-2 py-0.5 rounded-full border ${badgeBg}`}>
+                      <span
+                        className={`text-[10px] font-mono font-semibold uppercase px-2 py-0.5 rounded-full border ${badgeBg}`}
+                      >
                         {label}
                       </span>
                       <h4 className="text-xs font-bold text-white tracking-tight mt-1 line-clamp-1">
@@ -396,29 +381,29 @@ export function NotificationListener() {
                     </div>
                   </div>
 
-                  {/* Close button (does not redirect) */}
                   <button
+                    type="button"
                     onClick={() => dismissToast(true)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                    aria-label="Dismiss notification"
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors shrink-0"
                     title="Dismiss"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                {/* Message body */}
-                <p className="text-xs text-slate-300 leading-relaxed font-normal">
+                <p className="text-xs text-zinc-300 leading-relaxed font-normal">
                   {liveToast.message}
                 </p>
 
-                {/* Action footer */}
-                <div className="flex items-center justify-between pt-1 border-t border-slate-800/80 text-[11px]">
-                  <span className="text-slate-400 font-mono text-[10px]">Just now</span>
+                <div className="flex items-center justify-between pt-1 border-t border-zinc-800/80 text-[11px]">
+                  <span className="text-zinc-400 font-mono text-[10px]">Just now</span>
                   <button
+                    type="button"
                     onClick={handleToastClick}
-                    className="inline-flex items-center gap-1 font-bold text-indigo-400 hover:text-indigo-300 transition-colors"
+                    className="inline-flex items-center gap-1 font-bold text-blue-400 hover:text-blue-300 transition-colors"
                   >
-                    <span>View Attendance</span>
+                    <span>{getActionLabel(liveToast.linkUrl)}</span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -430,4 +415,3 @@ export function NotificationListener() {
     </AnimatePresence>
   );
 }
-

@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { Sparkles, Send, Bot, RefreshCw } from "lucide-react";
+import { Send, Bot, RefreshCw } from "lucide-react";
+import { apiUrl } from "@/lib/config";
 
 export function AIOwnerAssistant() {
   const [query, setQuery] = useState("");
@@ -9,54 +10,64 @@ export function AIOwnerAssistant() {
   const [response, setResponse] = useState<string | null>(null);
 
   const prompts = [
-    "✨ Morning Brief",
-    "Why is ABC delayed?",
+    "Morning Brief",
     "Overdue Payments",
-    "Team Workload",
+    "Sales Pipeline",
+    "Team Attendance & Leave",
   ];
 
   const handleAsk = async (userQuery: string) => {
-    if (!userQuery.trim()) return;
+    if (!userQuery.trim() || loading) return;
     setLoading(true);
     setResponse(null);
 
     try {
-      const res = await fetch("/crmtesting/api/ai/query", {
+      const res = await fetch(apiUrl("/api/ai/query"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: userQuery }),
+        body: JSON.stringify({ prompt: userQuery.trim() }),
       });
-      const data = await res.json();
-      setResponse(data.reply || data.answer || "No insights found.");
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResponse(json.error || "Unable to fetch insights.");
+      } else {
+        setResponse(json.data?.answer || json.reply || json.answer || "No insights found.");
+      }
     } catch {
-      setResponse("Could not process query. Please try again.");
+      setResponse("Could not reach ESS AI service. Please try again.");
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+    <div className="bg-white dark:bg-[#111113] rounded-lg border border-zinc-200 dark:border-zinc-800 p-4 space-y-3.5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-zinc-200/80 dark:border-zinc-800/80 pb-3">
         <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
-            <Bot className="w-5 h-5" />
+          <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center shrink-0">
+            <Bot className="w-4 h-4" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">ESS AI ASSISTANT</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Natural language intelligence operating over company data.</p>
+            <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+              Executive Brief
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Query live database intelligence across revenue, pipeline, projects, and attendance.
+            </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           {prompts.map((p, idx) => (
             <button
+              type="button"
               key={idx}
+              disabled={loading}
               onClick={() => {
                 setQuery(p);
-                handleAsk(p);
+                void handleAsk(p);
               }}
-              className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-600 dark:hover:text-indigo-300 text-slate-700 dark:text-slate-300 transition-colors border border-slate-200 dark:border-slate-700"
+              className="text-xs font-medium px-2.5 py-1 rounded-md bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors border border-zinc-200 dark:border-zinc-800"
             >
               {p}
             </button>
@@ -66,10 +77,10 @@ export function AIOwnerAssistant() {
 
       <div className="space-y-3">
         {response && (
-          <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-slate-800 dark:text-slate-200 leading-relaxed font-sans shadow-xs">
-            <div className="font-bold text-indigo-900 dark:text-indigo-300 mb-1 flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <span>ESS AI Executive Brief</span>
+          <div className="p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-line">
+            <div className="font-semibold text-zinc-950 dark:text-zinc-50 mb-1.5 flex items-center gap-1.5">
+              <Bot className="w-3.5 h-3.5 text-zinc-500" />
+              <span>Live Database Summary</span>
             </div>
             {response}
           </div>
@@ -78,7 +89,7 @@ export function AIOwnerAssistant() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            handleAsk(query);
+            void handleAsk(query);
           }}
           className="flex items-center gap-2"
         >
@@ -86,15 +97,15 @@ export function AIOwnerAssistant() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ask ESS AI (e.g. 'What should I focus on today?', 'Who is working on ABC?')"
-            className="flex-1 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-indigo-500 transition-all"
+            placeholder="Ask about morning brief, overdue invoices, sales pipeline, or attendance..."
+            className="flex-1 h-9 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-3 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
           />
           <button
             type="submit"
-            disabled={loading}
-            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all disabled:opacity-50"
+            disabled={loading || !query.trim()}
+            className="h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium text-xs inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
           >
-            {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            {loading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
             <span>Ask</span>
           </button>
         </form>

@@ -50,6 +50,13 @@ export const SUB_ADMIN_MODULES: SubAdminModuleItem[] = [
     category: "OPERATIONS",
   },
   {
+    id: "daily-updates",
+    title: "Daily Updates",
+    href: "/daily-updates",
+    description: "Organization-wide team progress updates and blocker tracking",
+    category: "OPERATIONS",
+  },
+  {
     id: "employees",
     title: "Team",
     href: "/employees",
@@ -61,6 +68,13 @@ export const SUB_ADMIN_MODULES: SubAdminModuleItem[] = [
     title: "Attendance",
     href: "/attendance",
     description: "Live attendance monitoring, employee break status, and work hour logs",
+    category: "OPERATIONS",
+  },
+  {
+    id: "attendance-assistant",
+    title: "Attendance AI",
+    href: "/attendance-assistant",
+    description: "AI analytics assistant for workforce attendance and reports",
     category: "OPERATIONS",
   },
   {

@@ -6,7 +6,6 @@ import {
   FolderKanban,
   Plus,
   ArrowRight,
-  Sparkles,
   CheckCircle2,
   Trash2,
   LayoutGrid,
@@ -16,6 +15,7 @@ import {
   Calendar,
   Globe,
   Star,
+  Search,
 } from "lucide-react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
@@ -23,6 +23,7 @@ import { useToast } from "@/components/ui/Toast";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { EmployeeProjectKanban } from "@/components/projects/EmployeeProjectKanban";
+import { apiUrl } from "@/lib/config";
 
 export default function ProjectsDirectoryPage() {
   const { showToast } = useToast();
@@ -30,7 +31,10 @@ export default function ProjectsDirectoryPage() {
   const [projectsList, setProjectsList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<"kanban" | "list">("kanban");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<string | null>(null);
 
   // Form State
@@ -54,7 +58,7 @@ export default function ProjectsDirectoryPage() {
 
   const fetchEmployees = async () => {
     try {
-      const res = await fetch("/crmtesting/api/employees");
+      const res = await fetch(apiUrl("/api/employees"));
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setEmployees(json.data);
@@ -67,7 +71,7 @@ export default function ProjectsDirectoryPage() {
   const fetchProjects = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/crmtesting/api/projects");
+      const res = await fetch(apiUrl("/api/projects"));
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setProjectsList(json.data);
@@ -82,7 +86,7 @@ export default function ProjectsDirectoryPage() {
   const executeDelete = async () => {
     if (!projectToDelete) return;
     try {
-      const res = await fetch(`/crmtesting/api/projects/${projectToDelete}`, { method: "DELETE" });
+      const res = await fetch(apiUrl(`/api/projects/${projectToDelete}`), { method: "DELETE" });
       const json = await res.json();
       if (json.success) {
         showToast("Project deleted successfully", "success");
@@ -100,8 +104,10 @@ export default function ProjectsDirectoryPage() {
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreating) return;
     try {
-      const res = await fetch("/crmtesting/api/projects", {
+      setIsCreating(true);
+      const res = await fetch(apiUrl("/api/projects"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -134,8 +140,21 @@ export default function ProjectsDirectoryPage() {
       }
     } catch (error) {
       showToast("An error occurred creating the project", "error");
+    } finally {
+      setIsCreating(false);
     }
   };
+
+  const filteredProjectsList = projectsList.filter((p) => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (p.name || "").toLowerCase().includes(q) ||
+      (p.clientName || "").toLowerCase().includes(q) ||
+      (p.projectCode || p.id || "").toLowerCase().includes(q);
+    const matchesStatus = statusFilter === "ALL" || (p.status || "").toUpperCase() === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
 
   return (
     <div className="space-y-8 pb-16">
@@ -147,28 +166,30 @@ export default function ProjectsDirectoryPage() {
             : "Master directory of client projects, multi-employee assignments, 5-stage Kanban board, and daily progress."
         }
         badge={`${projectsList.length} ${userRole === "EMPLOYEE" ? "ASSIGNED PROJECTS" : "ACTIVE PROJECTS"}`}
-        icon={<FolderKanban className="w-7 h-7 text-indigo-600 dark:text-indigo-400 animate-pulse" />}
+        icon={<FolderKanban className="w-7 h-7 text-blue-600 dark:text-blue-400" />}
         actions={
           <div className="flex items-center gap-3">
             {/* View Switcher */}
-            <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <div className="flex items-center bg-zinc-100 dark:bg-zinc-800 p-1 rounded-xl border border-zinc-200 dark:border-zinc-700">
               <button
+                type="button"
                 onClick={() => setViewMode("kanban")}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   viewMode === "kanban"
-                    ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs"
-                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    ? "bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-xs"
+                    : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
                 <span>Kanban</span>
               </button>
               <button
+                type="button"
                 onClick={() => setViewMode("list")}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   viewMode === "list"
-                    ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs"
-                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    ? "bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-xs"
+                    : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
                 }`}
               >
                 <List className="w-3.5 h-3.5" />
@@ -179,8 +200,9 @@ export default function ProjectsDirectoryPage() {
             {/* Create Project Button - only for OWNER, SUB_ADMIN, SALES */}
             {userRole !== "EMPLOYEE" && (
               <button
+                type="button"
                 onClick={() => setIsAddOpen(true)}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2"
+                className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs shadow-sm transition-all flex items-center gap-2"
               >
                 <Plus className="w-4 h-4" />
                 <span>New Project</span>
@@ -190,49 +212,79 @@ export default function ProjectsDirectoryPage() {
         }
       />
 
+      {/* Search & Status Filter Bar */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 bg-white dark:bg-[#111113] rounded-lg border border-zinc-200 dark:border-zinc-800 p-3.5 shadow-xs">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search projects by name, client, or project code..."
+            className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
+          />
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
+        >
+          <option value="ALL">All Stages ({projectsList.length})</option>
+          <option value="PLANNING">Planning</option>
+          <option value="IN_PROGRESS">In Progress</option>
+          <option value="ON_HOLD">On Hold</option>
+          <option value="INCOMPLETE">Incomplete</option>
+          <option value="COMPLETED">Completed</option>
+        </select>
+      </div>
+
       {/* Main Content Area: Kanban vs Directory List */}
       {loading ? (
-        <div className="p-12 text-center text-slate-400 text-sm animate-pulse">
+        <div className="p-12 text-center text-zinc-400 text-sm">
           Loading active project workspaces from database...
         </div>
       ) : viewMode === "kanban" ? (
         <EmployeeProjectKanban
-          projects={projectsList}
+          projects={filteredProjectsList}
           employees={employees}
           currentRole={userRole}
           onProjectUpdated={fetchProjects}
         />
+      ) : filteredProjectsList.length === 0 ? (
+        <div className="p-12 text-center text-zinc-400 text-xs bg-white dark:bg-[#111113] rounded-xl border border-dashed border-zinc-200 dark:border-zinc-800">
+          No matching project workspaces found.
+        </div>
       ) : (
         <div className="space-y-4">
-          {projectsList.map((p) => {
+          {filteredProjectsList.map((p) => {
             const activeMembers = (p.teamMembers || []).filter((m: any) => m.active);
             return (
               <Link
                 key={p.id}
                 href={`/projects/${p.id}`}
-                className="block bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-7 shadow-xs hover:border-indigo-500/50 hover:-translate-y-1 transition-all duration-200 space-y-4 group"
+                className="block bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 md:p-7 shadow-xs hover:border-blue-500/50 transition-all duration-200 space-y-4 group"
               >
                 {/* Row 1: Title & Health Badge */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="font-mono text-xs font-bold text-indigo-700 dark:text-indigo-400 px-2.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20">
+                      <span className="font-mono text-xs font-bold text-blue-700 dark:text-blue-400 px-2.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20">
                         {p.projectCode || p.id}
                       </span>
-                      <span className="text-xs font-bold text-slate-600 dark:text-slate-400">
-                        🏢 {p.clientName}
+                      <span className="text-xs font-bold text-zinc-600 dark:text-zinc-400">
+                        {p.clientName}
                       </span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-semibold">
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 font-semibold">
                         Stage: {p.status}
                       </span>
                     </div>
-                    <h3 className="font-extrabold text-lg text-slate-900 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                    <h3 className="font-semibold text-lg text-zinc-900 dark:text-zinc-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
                       {p.name}
                     </h3>
                   </div>
 
                   <div className="shrink-0 flex items-center gap-3">
-                    <span className="text-sm font-mono font-extrabold text-indigo-600 dark:text-indigo-400">
+                    <span className="text-sm font-mono font-semibold text-blue-600 dark:text-blue-400">
                       {p.progress || 0}% Complete
                     </span>
                     <span
@@ -246,6 +298,7 @@ export default function ProjectsDirectoryPage() {
                     </span>
                     {(userRole === "OWNER" || userRole === "SUB_ADMIN") && (
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.preventDefault();
                           setProjectToDelete(p.id);
@@ -259,33 +312,33 @@ export default function ProjectsDirectoryPage() {
                 </div>
 
                 {/* Progress Bar */}
-                <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-950 rounded-full overflow-hidden border border-slate-200/80 dark:border-slate-800">
+                <div className="w-full h-2.5 bg-zinc-100 dark:bg-zinc-950 rounded-full overflow-hidden border border-zinc-200 dark:border-zinc-800">
                   <div
-                    className="h-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400 rounded-full transition-all duration-300"
+                    className="h-full bg-zinc-50 dark:bg-zinc-900 rounded-full transition-all duration-300"
                     style={{ width: `${p.progress || 0}%` }}
                   />
                 </div>
 
                 {/* Row 2: Team Roster, Deadline & Navigation Arrow */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400 pt-1 font-medium">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400 pt-1 font-medium">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span>Team:</span>
                     {activeMembers.length === 0 ? (
-                      <strong className="text-slate-600 dark:text-slate-400">Unassigned</strong>
+                      <strong className="text-zinc-600 dark:text-zinc-400">Unassigned</strong>
                     ) : (
                       activeMembers.map((m: any) => (
                         <span
                           key={m.id}
-                          className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-semibold border border-slate-200 dark:border-slate-700"
+                          className="px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-[11px] font-semibold border border-zinc-200 dark:border-zinc-700"
                         >
-                          👤 {m.name} ({m.role})
+                          {m.name} ({m.role})
                         </span>
                       ))
                     )}
-                    <span>• Deadline: <strong className="text-slate-800 dark:text-slate-200">{p.deadline || "TBD"}</strong></span>
+                    <span>• Deadline: <strong className="text-zinc-800 dark:text-zinc-200">{p.deadline || "TBD"}</strong></span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 font-bold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-1 transition-transform">
+                  <div className="flex items-center gap-1.5 font-bold text-blue-600 dark:text-blue-400 group-hover:translate-x-1 transition-transform">
                     <span>Open Workspace</span>
                     <ArrowRight className="w-4 h-4" />
                   </div>
@@ -305,7 +358,7 @@ export default function ProjectsDirectoryPage() {
       >
         <form onSubmit={handleCreateProject} className="space-y-4 text-xs">
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
               Project Name *
             </label>
             <input
@@ -314,13 +367,13 @@ export default function ProjectsDirectoryPage() {
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
               placeholder="e.g. Next.js High-Conversion E-Commerce App"
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
             />
           </div>
 
           {userRole !== "EMPLOYEE" && (
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Client Company Name *
               </label>
               <input
@@ -329,14 +382,14 @@ export default function ProjectsDirectoryPage() {
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="e.g. Apex Global Innovations"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
               />
             </div>
           )}
 
           {userRole !== "EMPLOYEE" && (
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Contract Value (₹)
               </label>
               <input
@@ -345,30 +398,30 @@ export default function ProjectsDirectoryPage() {
                 value={contractValue}
                 onChange={(e) => setContractValue(e.target.value === "" ? "" : Number(e.target.value))}
                 placeholder="e.g. 250000"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
               />
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Priority
               </label>
               <select
                 value={priority}
                 onChange={(e) => setPriority(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
               >
-                <option value="URGENT">🔴 Urgent</option>
-                <option value="HIGH">🟠 High</option>
-                <option value="MEDIUM">🔵 Medium</option>
-                <option value="LOW">🟢 Low</option>
+                <option value="URGENT">Urgent</option>
+                <option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="LOW">Low</option>
               </select>
             </div>
 
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Target Deadline
               </label>
               <div className="relative flex items-center">
@@ -377,7 +430,7 @@ export default function ProjectsDirectoryPage() {
                   value={deadline}
                   onChange={(e) => setDeadline(e.target.value)}
                   onClick={(e) => (e.currentTarget as any).showPicker?.()}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 pl-10 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all dark:[color-scheme:dark] cursor-pointer font-medium"
+                  className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 pl-10 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all dark:[color-scheme:dark] cursor-pointer font-medium"
                 />
                 <button
                   type="button"
@@ -385,10 +438,10 @@ export default function ProjectsDirectoryPage() {
                     const input = e.currentTarget.parentElement?.querySelector('input[type="date"]') as HTMLInputElement;
                     input?.showPicker?.();
                   }}
-                  className="absolute left-3 text-slate-400 hover:text-indigo-500 transition-colors p-1"
+                  className="absolute left-3 text-zinc-400 hover:text-blue-500 transition-colors p-1"
                   title="Open Calendar Date Picker"
                 >
-                  <Calendar className="w-4 h-4 text-indigo-500" />
+                  <Calendar className="w-4 h-4 text-blue-500" />
                 </button>
               </div>
               <div className="flex items-center gap-1.5 mt-2 flex-wrap">
@@ -405,7 +458,7 @@ export default function ProjectsDirectoryPage() {
                       d.setDate(d.getDate() + preset.days);
                       setDeadline(d.toISOString().split("T")[0]);
                     }}
-                    className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 text-[10px] font-semibold transition-all border border-slate-200 dark:border-slate-700"
+                    className="px-2 py-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-zinc-600 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 text-[10px] font-semibold transition-all border border-zinc-200 dark:border-zinc-700"
                   >
                     {preset.label}
                   </button>
@@ -416,13 +469,13 @@ export default function ProjectsDirectoryPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Assign Team Member
               </label>
               <select
                 value={assigneeId}
                 onChange={(e) => setAssigneeId(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
               >
                 <option value="">-- Leave Unassigned --</option>
                 {employees.map((emp) => (
@@ -434,13 +487,13 @@ export default function ProjectsDirectoryPage() {
             </div>
 
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Initial Role
               </label>
               <select
                 value={assigneeRole}
                 onChange={(e) => setAssigneeRole(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
               >
                 <option value="Web Developer">Web Developer</option>
                 <option value="Tech Lead">Tech Lead / TM</option>
@@ -452,7 +505,7 @@ export default function ProjectsDirectoryPage() {
           </div>
 
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
               Staging / Test Preview URL (Optional)
             </label>
             <input
@@ -460,12 +513,12 @@ export default function ProjectsDirectoryPage() {
               value={stagingUrl}
               onChange={(e) => setStagingUrl(e.target.value)}
               placeholder="https://staging.app.example.com"
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
             />
           </div>
 
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
               Scope of Work (One item per line)
             </label>
             <textarea
@@ -473,15 +526,16 @@ export default function ProjectsDirectoryPage() {
               value={scopeText}
               onChange={(e) => setScopeText(e.target.value)}
               placeholder="e.g. Next.js App Router Architecture&#10;Stripe Payment Gateway Integration&#10;Figma UI Conversion"
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
             />
           </div>
 
           <button
             type="submit"
-            className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all mt-2"
+            disabled={isCreating}
+            className="w-full py-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs shadow-sm transition-all mt-2 disabled:opacity-50"
           >
-            Provision Project Workspace
+            {isCreating ? "Provisioning..." : "Provision Project Workspace"}
           </button>
         </form>
       </BottomSheet>

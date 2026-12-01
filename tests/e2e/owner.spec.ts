@@ -2,7 +2,7 @@ import { test, expect, Page } from '@playwright/test';
 
 // Use the same authentication helper approach
 const authenticateAsOwner = async (page: Page) => {
-  await page.goto('/ess-crm/login');
+  await page.goto('/crmtesting/login');
   await page.getByPlaceholder('dev.patel@esscompany.com').clear();
   await page.getByPlaceholder('dev.patel@esscompany.com').pressSequentially('owner@test.com', { delay: 10 });
   await page.getByPlaceholder('Enter your password').clear();
@@ -15,7 +15,7 @@ const authenticateAsOwner = async (page: Page) => {
   await page.click('button[type="submit"]');
   await callbackDone;
 
-  const sessionRes = await page.request.get('/ess-crm/api/auth/session');
+  const sessionRes = await page.request.get('/crmtesting/api/auth/session');
   const session = await sessionRes.json();
   expect(session?.user?.role).toBe('OWNER');
 };
@@ -26,14 +26,14 @@ test.describe('OWNER E2E Access', () => {
   });
 
   const routes = [
-    { url: '/ess-crm/owner', text: 'Executive Dashboard' },
-    { url: '/ess-crm/finance', text: 'Total Contracted Revenue' },
-    { url: '/ess-crm/employees', text: 'Team Members' }, // Adjust if text is different
-    { url: '/ess-crm/leads', text: 'Sales CRM' },
-    { url: '/ess-crm/clients', text: 'Client Directory' }, // Adjust
-    { url: '/ess-crm/projects', text: 'Active Projects' }, // Adjust
-    { url: '/ess-crm/attendance', text: 'ESS Work Clock' },
-    { url: '/ess-crm/audit', text: 'Audit' } // Adjust
+    { url: '/crmtesting/owner', text: 'Executive Dashboard' },
+    { url: '/crmtesting/finance', text: 'Total Contracted Revenue' },
+    { url: '/crmtesting/employees', text: 'Team Members' }, // Adjust if text is different
+    { url: '/crmtesting/leads', text: 'Sales CRM' },
+    { url: '/crmtesting/clients', text: 'Client Directory' }, // Adjust
+    { url: '/crmtesting/projects', text: 'Active Projects' }, // Adjust
+    { url: '/crmtesting/attendance', text: 'ESS Work Clock' },
+    { url: '/crmtesting/audit', text: 'Audit' } // Adjust
   ];
 
   for (const route of routes) {

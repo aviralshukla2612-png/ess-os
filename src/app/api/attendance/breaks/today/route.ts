@@ -1,39 +1,63 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { parsePaginationParams } from "@/lib/validations";
 
-export async function GET() {
+const SAFE_USER_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  department: true,
+  designation: true,
+  avatarUrl: true,
+} as const;
+
+export async function GET(req: Request) {
   const authRes = await requireRole(["OWNER"], "attendance");
   if (authRes instanceof NextResponse) return authRes;
 
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { page, limit, skip } = parsePaginationParams(req.url, 50, 100);
+    const { startOfDay, endOfDay } = getISTDayRange();
 
-    const todaysBreaks = await prisma.employeeStatusEvent.findMany({
-      where: {
-        startedAt: {
-          gte: today,
+    const where = {
+      startedAt: { gte: startOfDay, lte: endOfDay },
+      statusType: { not: "WORKING" },
+    };
+
+    const [total, todayBreaks] = await Promise.all([
+      prisma.employeeStatusEvent.count({ where }),
+      prisma.employeeStatusEvent.findMany({
+        where,
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          employeeId: true,
+          statusType: true,
+          startedAt: true,
+          endedAt: true,
+          notes: true,
+          employee: {
+            select: {
+              id: true,
+              employeeIdCode: true,
+              user: { select: SAFE_USER_SELECT },
+            },
+          },
         },
-        statusType: {
-          in: ["BREAK", "Lunch", "Tea", "LUNCH", "TEA_BREAK"]
-        }
-      },
-      include: {
-        employee: {
-          include: {
-            user: true
-          }
-        }
-      },
-      orderBy: {
-        startedAt: 'desc' // Order descending so first one is latest
-      }
-    });
+        orderBy: { startedAt: "desc" },
+      }),
+    ]);
 
-    return NextResponse.json({ success: true, data: todaysBreaks });
+    return NextResponse.json({
+      success: true,
+      data: todayBreaks,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (error) {
-    console.error("Fetch Today Breaks Error:", error);
+    console.error("GET /api/attendance/breaks/today error:", error);
     return NextResponse.json({ success: false, error: "Failed to fetch today's breaks" }, { status: 500 });
   }
 }

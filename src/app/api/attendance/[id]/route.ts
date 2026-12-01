@@ -4,25 +4,20 @@ import { AttendanceService, AttendanceServiceError } from "@/lib/attendance/atte
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const authResult = await requireAuth();
     if (authResult instanceof NextResponse) return authResult;
-    const user = authResult;
 
-    const { id } = params;
+    const { id } = await context.params;
     if (!id) {
       return NextResponse.json({ success: false, error: "Missing record ID" }, { status: 400 });
     }
 
-    const record = await AttendanceService.getAttendanceById(id, user);
-
-    return NextResponse.json({
-      success: true,
-      data: record,
-    });
-  } catch (error: any) {
+    const record = await AttendanceService.getAttendanceById(id, authResult);
+    return NextResponse.json({ success: true, data: record });
+  } catch (error) {
     if (error instanceof AttendanceServiceError) {
       return NextResponse.json(
         { success: false, error: error.message, details: error.details },

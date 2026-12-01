@@ -1,21 +1,20 @@
 "use client";
 
 import React, { useState } from "react";
-import { Crown, Lock, Mail, Eye, EyeOff, ArrowRight, ShieldCheck, KeyRound } from "lucide-react";
+import Link from "next/link";
+import { Lock, Mail, Eye, EyeOff, ArrowRight, ShieldCheck, KeyRound } from "lucide-react";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { BottomSheet } from "@/components/ui/BottomSheet";
+import { BASE_PATH } from "@/lib/config";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [emailOrId, setEmailOrId] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isForgotOpen, setIsForgotOpen] = useState(false);
-  const [forgotSubmitted, setForgotSubmitted] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -23,193 +22,211 @@ export default function LoginPage() {
       setError("Please enter your corporate email or Employee ID.");
       return;
     }
+    if (!password) {
+      setError("Please enter your password.");
+      return;
+    }
 
     setLoading(true);
     setError(null);
-
-    console.log("SIGN IN TRIGGERED WITH EMAIL:", emailOrId, "PASSWORD:", password);
 
     try {
       const res = await signIn("credentials", {
         redirect: false,
         email: emailOrId.trim(),
-        password: password,
+        password,
       });
 
       if (!res?.ok || res?.error) {
-        setError(res?.error === "CredentialsSignin" ? "Invalid email/Employee ID or password." : (res?.error || "Invalid credentials"));
+        setError(
+          res?.error === "CredentialsSignin"
+            ? "Invalid email/Employee ID or password."
+            : res?.error || "Invalid credentials"
+        );
       } else {
-        window.location.href = "/crmtesting";
+        window.location.href = BASE_PATH;
       }
-    } catch (err) {
-      setError("An unexpected error occurred.");
+    } catch {
+      setError("Unable to reach authentication service. Please try again.");
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#090E18] text-slate-900 dark:text-slate-100 flex flex-col justify-between p-4 sm:p-6 transition-colors">
-      {/* Header theme toggle */}
-      <div className="flex items-center justify-between max-w-md mx-auto w-full pt-2">
-        <div className="flex items-center gap-2 font-bold text-base text-slate-900 dark:text-slate-100">
-          <img src="/crmtesting/ess-logo.png" alt="ESS Logo" className="w-8 h-8 object-contain" />
-          <span>
-            ESS <span className="text-indigo-600 dark:text-indigo-400 font-extrabold">OS</span>
+    <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col justify-between p-4 sm:p-6">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between max-w-sm mx-auto w-full pt-2">
+        <div className="flex items-center gap-2.5">
+          <img
+            src={`${BASE_PATH}/ess-logo.png`}
+            alt="ESS Logo"
+            className="w-7 h-7 object-contain"
+          />
+          <span className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+            ESS <span className="text-zinc-400 dark:text-zinc-500 font-normal">OS</span>
           </span>
         </div>
 
         <ThemeToggle />
       </div>
 
-      {/* Main Login Card */}
-      <div className="max-w-md mx-auto w-full my-auto py-8">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xl space-y-6">
-          <div className="space-y-1 text-left">
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-              Welcome back
+      {/* Main Sign-In Card */}
+      <div className="max-w-sm mx-auto w-full my-auto py-8">
+        <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 sm:p-7 space-y-5">
+          <div className="space-y-1">
+            <h1 className="text-lg font-semibold text-zinc-950 dark:text-zinc-50 tracking-tight">
+              Sign in to ESS OS
             </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              Sign in with your ESS Company credentials to access your workspace.
+            <p className="text-[13px] text-zinc-500 dark:text-zinc-400">
+              Enter your corporate email or employee ID to continue.
             </p>
           </div>
 
           {error && (
-            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-medium">
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-500/20 text-xs font-medium"
+            >
               {error}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4" autoComplete="off">
-            {/* Input: Email or Employee ID */}
+          <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Email
+              <label
+                htmlFor="login-email"
+                className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Email or Employee ID
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                <Mail className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
                 <input
+                  id="login-email"
                   type="text"
                   required
-                  autoComplete="off"
-                  name="user-email-field"
+                  autoComplete="username"
+                  name="email"
                   value={emailOrId}
                   onChange={(e) => setEmailOrId(e.target.value)}
-                  placeholder="Enter your email"
-                  className="w-full pl-9 pr-3 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all touch-target"
+                  placeholder="name@esscompany.com or EMP-001"
+                  className="w-full h-10 pl-9 pr-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
                 />
               </div>
             </div>
 
-            {/* Input: Password */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label
+                  htmlFor="login-password"
+                  className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                >
                   Password
                 </label>
                 <button
                   type="button"
                   onClick={() => setIsForgotOpen(true)}
-                  className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold hover:underline"
+                  className="text-xs text-blue-600 dark:text-blue-400 font-medium hover:underline"
                 >
                   Forgot password?
                 </button>
               </div>
               <div className="relative">
-                <Lock className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
                 <input
+                  id="login-password"
                   type={showPassword ? "text" : "password"}
                   required
-                  autoComplete="new-password"
-                  name="user-password-field"
+                  autoComplete="current-password"
+                  name="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"
-                  className="w-full pl-9 pr-10 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all touch-target"
+                  className="w-full h-10 pl-9 pr-10 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors"
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
-            {/* Submit Button */}
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-60 touch-target"
+              className="w-full h-10 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-50 dark:hover:bg-zinc-200 text-zinc-50 dark:text-zinc-900 font-medium text-[13px] flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
             >
               {loading ? (
                 <span>Signing in...</span>
               ) : (
                 <>
-                  <span>Sign In to Workspace</span>
+                  <span>Sign In</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}
             </button>
           </form>
-
         </div>
       </div>
 
-      {/* Forgot Password Bottom Sheet */}
+      {/* Password Reset Assistance Sheet */}
       <BottomSheet
         isOpen={isForgotOpen}
-        onClose={() => {
-          setIsForgotOpen(false);
-          setForgotSubmitted(false);
-        }}
-        title="Reset Password"
-        subtitle="Verification link will be sent to your registered corporate email."
+        onClose={() => setIsForgotOpen(false)}
+        title="Password Reset Assistance"
+        subtitle="Workspace credentials are managed centrally by ESS HR / Administration."
       >
-        {forgotSubmitted ? (
-          <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-center space-y-2">
-            <ShieldCheck className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
-            <h4 className="text-sm font-bold text-emerald-900 dark:text-emerald-300">Reset Link Sent</h4>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Check your inbox for instructions to reset your corporate password.
-            </p>
-          </div>
-        ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setForgotSubmitted(true);
-            }}
-            className="space-y-4"
-          >
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Email
-              </label>
-              <input
-                type="text"
-                required
-                defaultValue={emailOrId}
-                placeholder="Enter your email"
-                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
-              />
+        <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-zinc-700 dark:text-zinc-300 shrink-0 mt-0.5" />
+            <div className="space-y-1.5 text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+              <p className="font-semibold text-zinc-900 dark:text-zinc-100">
+                Administrator-Verified Reset Required
+              </p>
+              <p>
+                To protect internal client, KYC, and financial records, self-service email resets
+                are disabled on this workspace.
+              </p>
+              <p>
+                Contact your ESS Company Owner or HR Administrator to issue a temporary credential
+                reset. Once signed in, rotate your password from{" "}
+                <strong className="text-zinc-900 dark:text-zinc-100">
+                  Settings &rarr; Account Security
+                </strong>
+                .
+              </p>
             </div>
+          </div>
 
-            <button
-              type="submit"
-              className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs"
-            >
-              <KeyRound className="w-4 h-4" />
-              <span>Send Reset Instructions</span>
-            </button>
-          </form>
-        )}
+          <button
+            type="button"
+            onClick={() => setIsForgotOpen(false)}
+            className="w-full h-9 px-4 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:opacity-90 text-white dark:text-zinc-900 font-medium text-xs flex items-center justify-center gap-1.5 transition-opacity"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Back to Sign In</span>
+          </button>
+        </div>
       </BottomSheet>
 
-      {/* Footer */}
-      <div className="text-center text-xs text-slate-400 pb-2 font-mono">
-        ESS Company © 2026 • Enterprise Business OS
+      {/* Minimal Footer */}
+      <div className="text-center text-xs text-zinc-400 pb-2 space-y-1">
+        <div>ESS Company © {new Date().getFullYear()} · Business Operations OS</div>
+        <div className="flex items-center justify-center gap-3 text-[11px]">
+          <Link href="/privacy" className="hover:text-zinc-700 dark:hover:text-zinc-200 hover:underline">
+            Privacy Policy
+          </Link>
+          <span>·</span>
+          <Link href="/terms" className="hover:text-zinc-700 dark:hover:text-zinc-200 hover:underline">
+            Terms &amp; Conditions
+          </Link>
+        </div>
       </div>
     </div>
   );

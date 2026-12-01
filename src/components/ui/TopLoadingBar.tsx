@@ -30,9 +30,9 @@ function TopLoadingBarInner() {
   if (!loading && progress === 0) return null;
 
   return (
-    <div className="fixed top-0 left-0 right-0 z-50 pointer-events-none h-0.5 bg-slate-200/20 dark:bg-slate-800/20 overflow-hidden">
+    <div className="fixed top-0 left-0 right-0 z-50 pointer-events-none h-0.5 bg-transparent overflow-hidden">
       <div
-        className="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-150 ease-out shadow-[0_0_8px_rgba(99,102,241,0.8)]"
+        className="h-full bg-zinc-900 dark:bg-zinc-100 transition-all duration-150 ease-out"
         style={{ width: `${progress}%` }}
       />
     </div>

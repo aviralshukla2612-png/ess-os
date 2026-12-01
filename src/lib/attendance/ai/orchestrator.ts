@@ -1,20 +1,20 @@
 import { CurrentUserSession } from "@/lib/auth";
 import { ATTENDANCE_TOOLS } from "./tools";
 import { OllamaClient } from "./ollamaClient";
-import { hasAdminAttendanceAccess } from "../attendanceService";
+import { AttendanceServiceError, hasAdminAttendanceAccess } from "../attendanceService";
 import { getISTDateString } from "../dateUtils";
 
 export interface AnalyticsQueryResponse {
   success: boolean;
   question: string;
   toolUsed: string;
-  parameters: Record<string, any>;
-  data: any;
+  parameters: Record<string, unknown>;
+  data: unknown;
   explanation: string;
   source: "ollama" | "fallback";
   metrics?: Array<{ label: string; value: number | string; color?: string }>;
-  table?: any[] | null;
-  chart?: any[] | null;
+  table?: unknown[] | null;
+  chart?: unknown[] | null;
   downloadUrl?: string | null;
   reportingPeriod?: {
     date: string;
@@ -24,7 +24,7 @@ export interface AnalyticsQueryResponse {
 }
 
 export class AttendanceAnalyticsOrchestrator {
-  private static formatStructuredData(toolName: string, rawResult: any) {
+  private static formatStructuredData(_toolName: string, rawResult: any) {
     const today = getISTDateString();
     const reportingPeriod = {
       date: today,
@@ -63,12 +63,20 @@ export class AttendanceAnalyticsOrchestrator {
         }));
       }
       metrics = [
-        { label: "Total Records", value: rawResult.total ?? rawResult.totalRecords ?? (table?.length || 0), color: "indigo" },
+        {
+          label: "Total Records",
+          value: rawResult.total ?? rawResult.totalRecords ?? (table?.length || 0),
+          color: "indigo",
+        },
       ];
     } else if (rawResult.type === "late_arrivals" || rawResult.type === "late_summary") {
       table = rawResult.records || rawResult.lateArrivals || [];
       metrics = [
-        { label: "Late Arrivals", value: rawResult.totalLate ?? rawResult.count ?? (table?.length || 0), color: "amber" },
+        {
+          label: "Late Arrivals",
+          value: rawResult.totalLate ?? rawResult.count ?? (table?.length || 0),
+          color: "amber",
+        },
       ];
       if (table && table.length > 0) {
         chart = table.slice(0, 10).map((r: any) => ({
@@ -79,15 +87,27 @@ export class AttendanceAnalyticsOrchestrator {
     } else if (rawResult.type === "incomplete_checkout") {
       table = rawResult.employees || [];
       metrics = [
-        { label: "Incomplete Checkouts", value: rawResult.count ?? (table?.length || 0), color: "rose" },
+        {
+          label: "Incomplete Checkouts",
+          value: rawResult.count ?? (table?.length || 0),
+          color: "rose",
+        },
       ];
     } else if (rawResult.type === "sales_performance") {
       const p = rawResult.topPerson;
       metrics = [
-        { label: "Top Performer", value: p?.name || "Riya Soni", color: "emerald" },
-        { label: "Role", value: p?.designation || "Head of Sales", color: "indigo" },
-        { label: "Won Revenue", value: "₹" + (rawResult.totalWonRevenue || 0).toLocaleString("en-IN"), color: "emerald" },
-        { label: "Active Pipeline", value: "₹" + (rawResult.totalActivePipeline || 0).toLocaleString("en-IN"), color: "amber" },
+        { label: "Top Performer", value: p?.name || "No sales data", color: "emerald" },
+        { label: "Role", value: p?.designation || "—", color: "indigo" },
+        {
+          label: "Won Revenue",
+          value: "₹" + (rawResult.totalWonRevenue || 0).toLocaleString("en-IN"),
+          color: "emerald",
+        },
+        {
+          label: "Active Pipeline",
+          value: "₹" + (rawResult.totalActivePipeline || 0).toLocaleString("en-IN"),
+          color: "amber",
+        },
       ];
       table = (rawResult.performers || []).map((perf: any) => ({
         Salesperson: perf.name,
@@ -102,7 +122,11 @@ export class AttendanceAnalyticsOrchestrator {
       metrics = [
         { label: "Designation", value: u.designation || "Staff", color: "indigo" },
         { label: "Department", value: u.department || "General", color: "blue" },
-        { label: "Today's Status", value: u.todayStatus === "PRESENT" ? "Present" : "Not Checked In", color: u.todayStatus === "PRESENT" ? "emerald" : "amber" },
+        {
+          label: "Today's Status",
+          value: u.todayStatus === "PRESENT" ? "Present" : "Not Checked In",
+          color: u.todayStatus === "PRESENT" ? "emerald" : "amber",
+        },
       ];
       table = [
         {
@@ -123,7 +147,11 @@ export class AttendanceAnalyticsOrchestrator {
     } else if (rawResult.type === "department_summary") {
       if (rawResult.department && rawResult.employees && rawResult.employees.length > 0) {
         metrics = [
-          { label: "Team Size", value: rawResult.todayTotalCount ?? rawResult.employees.length, color: "indigo" },
+          {
+            label: "Team Size",
+            value: rawResult.todayTotalCount ?? rawResult.employees.length,
+            color: "indigo",
+          },
           { label: "Present Today", value: rawResult.todayPresentCount ?? 0, color: "emerald" },
           { label: "Department", value: rawResult.department, color: "blue" },
         ];
@@ -213,11 +241,10 @@ export class AttendanceAnalyticsOrchestrator {
       };
     }
 
-    // Step 1: Classify user intent
     const classification = await OllamaClient.classifyIntent(question);
     const toolName = classification.toolName;
 
-            if (!toolName || !ATTENDANCE_TOOLS[toolName]) {
+    if (!toolName || !ATTENDANCE_TOOLS[toolName]) {
       const generalAnswer = await OllamaClient.generalChat(question);
       if (generalAnswer) {
         return {
@@ -237,7 +264,8 @@ export class AttendanceAnalyticsOrchestrator {
         toolUsed: "assistant_guide",
         parameters: {},
         data: null,
-        explanation: "I am your ESS OS Intelligence Assistant. I specialize in querying real-time company records, employee attendance, and sales performance directly from your database.\n\nHere are some questions you can ask me:\n• 💼 **Sales & Leads:** \"Who is the best person in sales?\", \"Show sales performance\"\n• 📊 **Attendance & Time:** \"How many employees are present today?\", \"Who arrived late today?\", \"Which employees have incomplete check-outs?\"\n• 🏢 **Departments:** \"Show attendance for Engineering department\"\n• 📑 **Reports:** \"Generate monthly attendance summary PDF\"",
+        explanation:
+          "I am your ESS OS Intelligence Assistant. I specialize in querying real-time company records, employee attendance, and sales performance directly from your database.\n\nHere are some questions you can ask me:\n• **Sales & Leads:** \"Show sales performance\", \"Who is top in sales?\"\n• **Attendance & Time:** \"How many employees are present today?\", \"Who arrived late today?\", \"Which employees have incomplete check-outs?\"\n• **Departments:** \"Show attendance for Engineering department\"\n• **Reports:** \"Generate monthly attendance summary PDF\"",
         source: classification.source,
       };
     }
@@ -246,8 +274,6 @@ export class AttendanceAnalyticsOrchestrator {
 
     // Step 2: Enforce RBAC permissions
     if (tool.requiresAdmin && !hasAdminAttendanceAccess(caller)) {
-      // If a non-admin employee asks for company-wide stats or other employee stats,
-      // redirect safely to their own personal attendance if profile exists
       if (caller.employeeId) {
         try {
           const empTool = ATTENDANCE_TOOLS.get_employee_attendance;
@@ -259,12 +285,13 @@ export class AttendanceAnalyticsOrchestrator {
             toolUsed: "get_employee_attendance",
             parameters: { employeeId: caller.employeeId },
             data,
-            explanation: "🔒 Company-wide attendance reports require Administrator or Owner privileges. Here is your personal attendance record instead.",
+            explanation:
+              "Company-wide attendance reports require Administrator or Owner privileges. Here is your personal attendance record instead.",
             source: classification.source,
             ...structured,
           };
         } catch {
-          // If employee profile query fails, fall through to Forbidden response
+          // fall through to Forbidden response
         }
       }
 
@@ -272,7 +299,7 @@ export class AttendanceAnalyticsOrchestrator {
         success: false,
         question,
         toolUsed: toolName,
-        parameters: classification.arguments,
+        parameters: {},
         data: null,
         explanation: "You do not have administrative permission to view team-wide attendance records.",
         source: classification.source,
@@ -280,24 +307,50 @@ export class AttendanceAnalyticsOrchestrator {
       };
     }
 
-    // Step 3: Validate tool arguments using Zod
-    const validationResult = tool.parameters.safeParse(classification.arguments);
-    const validArgs = validationResult.success ? validationResult.data : {};
+    // Step 3: Strictly validate tool arguments using Zod (reject invalid params cleanly)
+    const validationResult = tool.parameters.safeParse(classification.arguments ?? {});
+    if (!validationResult.success) {
+      return {
+        success: false,
+        question,
+        toolUsed: toolName,
+        parameters: {},
+        data: null,
+        explanation:
+          "I could not parse valid parameters (such as date format YYYY-MM-DD or month/year) from your question. Please rephrase with specific dates or department names.",
+        source: classification.source,
+        error: "Invalid query parameters",
+      };
+    }
+    const validArgs = validationResult.data;
 
-    // Step 4: Execute tool via AttendanceService
-    let rawResult: any;
+    // Step 4: Execute tool via AttendanceService / Prisma
+    let rawResult: unknown;
     try {
       rawResult = await tool.execute(validArgs, caller);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (err instanceof AttendanceServiceError) {
+        return {
+          success: false,
+          question,
+          toolUsed: toolName,
+          parameters: validArgs,
+          data: null,
+          explanation: err.message,
+          source: classification.source,
+          error: err.statusCode === 403 ? "Forbidden" : err.message,
+        };
+      }
+      console.error("[AttendanceAnalyticsOrchestrator Tool Execution Error]:", err);
       return {
         success: false,
         question,
         toolUsed: toolName,
         parameters: validArgs,
         data: null,
-        explanation: `Unable to complete query: ${err.message}`,
+        explanation: "Unable to complete this query right now. Please try again shortly.",
         source: classification.source,
-        error: err.message,
+        error: "Execution error",
       };
     }
 

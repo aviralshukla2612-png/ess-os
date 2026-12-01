@@ -141,27 +141,27 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
       {/* Backdrop */}
       <div
         onClick={onClose}
-        className="fixed inset-0 bg-slate-950/70 backdrop-blur-md transition-opacity animate-fade-in z-[101]"
+        className="fixed inset-0 bg-zinc-950/70 transition-opacity animate-fade-in z-[101]"
       />
 
       {/* Modal Box */}
-      <div className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl z-[102] max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="relative w-full max-w-2xl bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 z-[102] max-h-[92vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/40">
+        <div className="px-6 py-4 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between bg-zinc-50/50 dark:bg-zinc-900">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20">
+            <div className="p-2.5 rounded-lg bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
               <Pencil className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
+                <h3 className="text-base sm:text-lg font-bold text-zinc-900 dark:text-zinc-100">
                   Edit Lead Details
                 </h3>
-                <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
                   {lead.leadNumber}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                 Sales reps & admins can modify any lead specifications, pricing, and pipeline stage.
               </p>
             </div>
@@ -169,7 +169,7 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
 
           <button
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+            className="p-2 rounded-xl text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-all"
             title="Close"
           >
             <X className="w-5 h-5" />
@@ -188,8 +188,8 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
           {/* Row 1: Company Name & Contact Person */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
-                <Building className="w-3.5 h-3.5 text-indigo-500" />
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+                <Building className="w-3.5 h-3.5 text-blue-500" />
                 Company / Prospect Name *
               </label>
               <input
@@ -198,13 +198,13 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="Acme Technologies"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-medium"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-medium"
               />
             </div>
 
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
-                <User className="w-3.5 h-3.5 text-indigo-500" />
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-blue-500" />
                 Contact Person *
               </label>
               <input
@@ -213,7 +213,7 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
                 value={contactPerson}
                 onChange={(e) => setContactPerson(e.target.value)}
                 placeholder="Rakesh Shrivastav"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-medium"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-medium"
               />
             </div>
           </div>
@@ -221,7 +221,7 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
           {/* Row 2: Phone & Email */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
                 <Phone className="w-3.5 h-3.5 text-emerald-500" />
                 Phone Number *
               </label>
@@ -231,12 +231,12 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+91 98765 43210"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-mono"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-mono"
               />
             </div>
 
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
                 <Mail className="w-3.5 h-3.5 text-sky-500" />
                 Email Address
               </label>
@@ -245,7 +245,7 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="rakesh@example.com"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
               />
             </div>
           </div>
@@ -253,14 +253,14 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
           {/* Row 3: Pipeline Stage & Priority */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-indigo-500" />
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-blue-500" />
                 Pipeline Stage
               </label>
               <select
                 value={stage}
                 onChange={(e) => setStage(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-semibold"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-semibold"
               >
                 {STAGES.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -271,7 +271,7 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
             </div>
 
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Lead Priority
               </label>
               <div className="grid grid-cols-4 gap-1.5">
@@ -289,9 +289,9 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
                             : p.id === "HIGH"
                             ? "bg-amber-500 text-white border-amber-500 shadow-sm"
                             : p.id === "MEDIUM"
-                            ? "bg-indigo-500 text-white border-indigo-500 shadow-sm"
-                            : "bg-slate-600 text-white border-slate-600 shadow-sm"
-                          : "bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
+                            ? "bg-blue-500 text-white border-blue-500 shadow-sm"
+                            : "bg-zinc-600 text-white border-zinc-600 shadow-sm"
+                          : "bg-zinc-50 dark:bg-zinc-950 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700"
                       }`}
                     >
                       {p.label}
@@ -305,7 +305,7 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
           {/* Row 4: Deal Value & Expected Revenue */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
                 <IndianRupee className="w-3.5 h-3.5 text-emerald-500" />
                 Estimated Deal Value (₹) *
               </label>
@@ -315,12 +315,12 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
                 value={leadValue}
                 onChange={(e) => setLeadValue(e.target.value)}
                 placeholder="250000"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-mono font-bold"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-mono font-bold"
               />
             </div>
 
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
                 <IndianRupee className="w-3.5 h-3.5 text-emerald-500" />
                 Expected Revenue (₹)
               </label>
@@ -329,15 +329,15 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
                 value={expectedRevenue}
                 onChange={(e) => setExpectedRevenue(e.target.value)}
                 placeholder="250000"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-mono font-bold"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-mono font-bold"
               />
             </div>
           </div>
 
           {/* Row 5: GST Number */}
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-slate-400" />
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5 text-zinc-400" />
               GST / Tax Number (Optional)
             </label>
             <input
@@ -345,14 +345,14 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
               value={gstNo}
               onChange={(e) => setGstNo(e.target.value)}
               placeholder="e.g. 27AADCB2230M1Z2"
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-mono"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-mono"
             />
           </div>
 
           {/* Row 6: Project Scope & Details */}
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-slate-400" />
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5 text-zinc-400" />
               Project Details / Service Scope
             </label>
             <textarea
@@ -360,14 +360,14 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
               onChange={(e) => setProjectScope(e.target.value)}
               placeholder="e.g. Complete ERP overhaul, custom ecommerce store, mobile apps..."
               rows={2}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all resize-none"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all resize-none"
             />
           </div>
 
           {/* Row 7: Remark / Notes */}
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5 flex items-center gap-1.5">
-              <MessageSquare className="w-3.5 h-3.5 text-indigo-500" />
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5 flex items-center gap-1.5">
+              <MessageSquare className="w-3.5 h-3.5 text-blue-500" />
               Remark / Notes (Optional)
             </label>
             <textarea
@@ -375,23 +375,23 @@ export function EditLeadModal({ isOpen, lead, onClose, onSuccess }: EditLeadModa
               onChange={(e) => setRemarks(e.target.value)}
               placeholder="e.g. Client requested customized demo, followup on pricing next week..."
               rows={2}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all resize-none"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all resize-none"
             />
           </div>
 
           {/* Action Buttons */}
-          <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100 dark:border-slate-800 mt-4">
+          <div className="pt-2 flex items-center justify-end gap-3 border-t border-zinc-100 dark:border-zinc-800 mt-4">
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2.5 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors"
+              className="px-5 py-2.5 rounded-xl font-bold text-xs text-zinc-700 dark:text-zinc-300 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="px-6 py-2.5 rounded-xl font-bold text-xs text-white bg-indigo-600 hover:bg-indigo-500 active:scale-95 disabled:opacity-50 shadow-sm transition-all flex items-center gap-2"
+              className="px-6 py-2.5 rounded-xl font-bold text-xs text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 disabled:opacity-50 shadow-sm transition-all flex items-center gap-2"
             >
               {loading ? (
                 <span>Saving...</span>

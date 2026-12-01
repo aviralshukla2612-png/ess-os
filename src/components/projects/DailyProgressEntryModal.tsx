@@ -4,7 +4,6 @@ import React, { useState } from "react";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { useToast } from "@/components/ui/Toast";
 import {
-  Sparkles,
   AlertTriangle,
   CheckCircle2,
   AlertOctagon,
@@ -121,13 +120,13 @@ export function DailyProgressEntryModal({
         {/* Project Selector (if not fixed) */}
         {!fixedProject && (
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
-              Select Project Workspace <span className="text-slate-400 font-normal">(Optional)</span>
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
+              Select Project Workspace <span className="text-zinc-400 font-normal">(Optional)</span>
             </label>
             <select
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-medium"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-medium"
             >
               <option value="">-- General Work / No Specific Project --</option>
               {availableProjects.map((p) => (
@@ -142,7 +141,7 @@ export function DailyProgressEntryModal({
 
         {/* Health Status Pills */}
         <div>
-          <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-2">
+          <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-2">
             Execution Health Status
           </label>
           <div className="grid grid-cols-3 gap-2">
@@ -152,7 +151,7 @@ export function DailyProgressEntryModal({
               className={`p-2.5 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
                 healthStatus === "ON_TRACK"
                   ? "bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 text-emerald-700 dark:text-emerald-300 shadow-xs"
-                  : "bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100"
+                  : "bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100"
               }`}
             >
               <CheckCircle2 className="w-4 h-4 text-emerald-500" />
@@ -168,7 +167,7 @@ export function DailyProgressEntryModal({
               className={`p-2.5 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
                 healthStatus === "AT_RISK"
                   ? "bg-amber-50 dark:bg-amber-500/20 border-amber-500 text-amber-700 dark:text-amber-300 shadow-xs"
-                  : "bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100"
+                  : "bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100"
               }`}
             >
               <AlertTriangle className="w-4 h-4 text-amber-500" />
@@ -184,7 +183,7 @@ export function DailyProgressEntryModal({
               className={`p-2.5 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
                 healthStatus === "BLOCKED"
                   ? "bg-rose-50 dark:bg-rose-500/20 border-rose-500 text-rose-700 dark:text-rose-300 shadow-xs"
-                  : "bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100"
+                  : "bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100"
               }`}
             >
               <AlertOctagon className="w-4 h-4 text-rose-500" />
@@ -195,7 +194,7 @@ export function DailyProgressEntryModal({
 
         {/* Update Headline */}
         <div>
-          <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+          <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
             Summary Headline *
           </label>
           <input
@@ -204,13 +203,13 @@ export function DailyProgressEntryModal({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Completed Checkout Webhook Integration & Fixed Cart Glitch"
-            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-medium"
+            className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-medium"
           />
         </div>
 
         {/* Detailed Work Notes */}
         <div>
-          <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+          <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
             Detailed Work Notes & Changelog *
           </label>
           <textarea
@@ -219,14 +218,14 @@ export function DailyProgressEntryModal({
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="• Built Stripe webhook endpoint handler&#10;• Refactored responsive layout in navbar&#10;• Tested edge-cases on mobile Safari"
-            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-mono leading-relaxed text-[11px]"
+            className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-mono leading-relaxed text-[11px]"
           />
         </div>
 
         {/* Blockers & Flags Input */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
-            <label className="text-slate-700 dark:text-slate-300 font-semibold flex items-center gap-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold flex items-center gap-1.5">
               <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
               <span>Blockers / Dependencies (Optional)</span>
             </label>
@@ -234,7 +233,7 @@ export function DailyProgressEntryModal({
               <button
                 type="button"
                 onClick={() => setShowBlockerInput(true)}
-                className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                className="text-[11px] text-blue-600 dark:text-blue-400 font-bold hover:underline"
               >
                 + Add Blocker
               </button>
@@ -255,13 +254,12 @@ export function DailyProgressEntryModal({
         <button
           type="submit"
           disabled={isSubmitting}
-          className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
+          className="w-full py-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
         >
           {isSubmitting ? (
             <span>Publishing Report...</span>
           ) : (
             <>
-              <Sparkles className="w-4 h-4" />
               <span>Publish Daily Report</span>
             </>
           )}

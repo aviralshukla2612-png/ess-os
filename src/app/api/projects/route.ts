@@ -1,29 +1,22 @@
 import { NextResponse } from "next/server";
 import { prisma, ensureDbReady } from "@/lib/prisma";
-import { requireAuth } from "@/lib/auth";
+import { requireAuth, requireRole, hasSubAdminModule } from "@/lib/auth";
 import { createAndSendNotification } from "@/lib/notifications";
+import { projectCreateSchema, parsePaginationParams } from "@/lib/validations";
+import { logActivityEvent } from "@/lib/events";
+import crypto from "crypto";
 
 const safeFormatDate = (dateVal: any, fallback = "TBD") => {
   if (!dateVal) return fallback;
   try {
     const d = new Date(dateVal);
-    return isNaN(d.getTime()) ? fallback : d.toLocaleDateString();
+    return Number.isNaN(d.getTime()) ? fallback : d.toLocaleDateString();
   } catch {
     return fallback;
   }
 };
 
-const safeParseDate = (dateVal: any): Date | null => {
-  if (!dateVal) return null;
-  try {
-    const d = new Date(dateVal);
-    return isNaN(d.getTime()) ? null : d;
-  } catch {
-    return null;
-  }
-};
-
-export async function GET() {
+export async function GET(req: Request) {
   await ensureDbReady();
   const authRes = await requireAuth();
   if (authRes instanceof NextResponse) return authRes;
@@ -32,50 +25,83 @@ export async function GET() {
     return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
   }
 
-  let whereClause: any = {};
-  if (authRes.activeRole === "EMPLOYEE") {
+  const canViewAllProjects =
+    authRes.activeRole === "OWNER" ||
+    authRes.activeRole === "SALES" ||
+    hasSubAdminModule(authRes, "projects") ||
+    hasSubAdminModule(authRes, "overview");
+
+  const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 50, 100);
+  const search = (searchParams.get("search") || "").trim();
+  const statusFilter = searchParams.get("status") || "ALL";
+
+  const whereClause: any = {};
+  if (!canViewAllProjects) {
     const empId = authRes.employeeId;
-    whereClause = {
-      memberships: {
-        some: {
-          OR: [
-            ...(empId ? [{ employeeId: empId }] : []),
-            { employeeId: authRes.id },
-            { employee: { userId: authRes.id } },
-          ],
-          isActive: true,
-        },
+    whereClause.memberships = {
+      some: {
+        OR: [
+          ...(empId ? [{ employeeId: empId }] : []),
+          { employee: { userId: authRes.id } },
+        ],
+        isActive: true,
       },
     };
   }
 
+  if (statusFilter !== "ALL") {
+    whereClause.status = statusFilter;
+  }
+  if (search) {
+    whereClause.OR = [
+      { name: { contains: search } },
+      { projectNumber: { contains: search } },
+      { client: { companyName: { contains: search } } },
+    ];
+  }
+
   try {
-    const projects = await prisma.project.findMany({
-      where: whereClause,
-      orderBy: { createdAt: "desc" },
-      include: {
-        client: true,
-        memberships: {
-          include: {
-            employee: {
-              include: { user: true },
+    const [total, projects] = await Promise.all([
+      prisma.project.count({ where: whereClause }),
+      prisma.project.findMany({
+        where: whereClause,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        include: {
+          client: { select: { id: true, companyName: true } },
+          invoices: { select: { grandTotal: true, status: true, dueDate: true } },
+          memberships: {
+            include: {
+              employee: {
+                select: {
+                  id: true,
+                  userId: true,
+                  user: { select: { id: true, name: true, email: true } },
+                },
+              },
             },
           },
+          tasks: {
+            include: { assignedTo: { select: { id: true, name: true } } },
+            orderBy: { createdAt: "desc" },
+          },
+          documents: {
+            include: { updatedBy: { select: { name: true } } },
+            orderBy: { updatedAt: "desc" },
+          },
+          changeRequests: { orderBy: { createdAt: "desc" } },
+          clientUpdates: {
+            include: { author: { select: { id: true, name: true } } },
+            orderBy: { createdAt: "desc" },
+            take: 15,
+          },
         },
-        tasks: {
-          include: { assignedTo: true },
-          orderBy: { createdAt: "desc" },
-        },
-        documents: true,
-        changeRequests: true,
-        clientUpdates: {
-          include: { author: true },
-          orderBy: { createdAt: "desc" },
-        },
-      },
-    });
+      }),
+    ]);
 
-    const isEmployee = authRes.activeRole === "EMPLOYEE";
+    const hideFinancials = !canViewAllProjects;
+    const now = new Date();
 
     const formatted = projects.map((p) => {
       const memberships = p.memberships || [];
@@ -83,11 +109,24 @@ export async function GET() {
       const documents = p.documents || [];
       const changeRequests = p.changeRequests || [];
       const clientUpdates = p.clientUpdates || [];
+      const invoices = p.invoices || [];
 
-      const tmMembership = memberships.find((m) => (m.roleInProject === "TM" || m.roleInProject === "Tech Lead") && m.isActive);
+      const paidValue = invoices
+        .filter((i) => i.status === "PAID")
+        .reduce((s, i) => s + (i.grandTotal || 0), 0);
+      const overdueValue = invoices
+        .filter((i) => i.status === "OVERDUE" || (i.status === "UNPAID" && new Date(i.dueDate) < now))
+        .reduce((s, i) => s + (i.grandTotal || 0), 0);
+
+      const tmMembership = memberships.find(
+        (m) => (m.roleInProject === "TM" || m.roleInProject === "Tech Lead") && m.isActive
+      );
       const activeTasks = tasks.filter((t) => t.status !== "ARCHIVED");
       const completedTasks = activeTasks.filter((t) => t.status === "COMPLETED" || t.status === "DONE");
-      const calculatedProgress = activeTasks.length > 0 ? Math.round((completedTasks.length / activeTasks.length) * 100) : (p.progressPercentage || 0);
+      const calculatedProgress =
+        activeTasks.length > 0
+          ? Math.round((completedTasks.length / activeTasks.length) * 100)
+          : p.progressPercentage || 0;
 
       return {
         id: p.id,
@@ -96,16 +135,17 @@ export async function GET() {
         clientId: p.clientId,
         clientName: p.client ? p.client.companyName : "Client Account",
         tmId: tmMembership?.employee?.id || "UNASSIGNED",
-        tmName: tmMembership?.employee?.user?.name ? `${tmMembership.employee.user.name} (Tech Lead)` : "Unassigned",
+        tmName: tmMembership?.employee?.user?.name
+          ? `${tmMembership.employee.user.name} (Tech Lead)`
+          : "Unassigned",
         progress: calculatedProgress,
         currentStage: p.status || "PLANNING",
         status: p.status || "PLANNING",
         priority: p.priority || "MEDIUM",
         health: p.priority === "URGENT" || p.priority === "HIGH" ? "AT_RISK" : "ON_TRACK",
-        // Strict privacy rule: Financial contract values hidden from employees
-        contractValue: isEmployee ? null : (p.contractValue || 0),
-        paidValue: isEmployee ? null : 0,
-        overdueValue: isEmployee ? null : 0,
+        contractValue: hideFinancials ? null : p.contractValue || 0,
+        paidValue: hideFinancials ? null : Math.round(paidValue * 100) / 100,
+        overdueValue: hideFinancials ? null : Math.round(overdueValue * 100) / 100,
         deadline: safeFormatDate(p.targetDeadline, "TBD"),
         targetDeadline: p.targetDeadline,
         stagingUrl: p.stagingUrl || null,
@@ -120,7 +160,7 @@ export async function GET() {
           role: m.roleInProject || "Member",
           active: m.isActive,
           assignedDate: safeFormatDate(m.assignedAt, "Recently"),
-          compensationAmount: isEmployee ? null : m.compensationAmount,
+          compensationAmount: hideFinancials ? null : m.compensationAmount,
         })),
         removalHistory: memberships
           .filter((m) => !m.isActive)
@@ -132,7 +172,7 @@ export async function GET() {
             removedDate: safeFormatDate(m.removedAt, "Recently"),
             reason: m.removalReason || "Reassigned",
           })),
-        tasks: (isEmployee
+        tasks: (hideFinancials
           ? tasks.filter((t) => t.assignedToId === authRes.id || !t.assignedToId)
           : tasks
         ).map((t) => ({
@@ -152,13 +192,13 @@ export async function GET() {
           title: d.title || "Document",
           version: `v${d.version || 1}.0`,
           lastUpdated: safeFormatDate(d.updatedAt, "Recently"),
-          author: "Admin",
+          author: d.updatedBy?.name || "Team Member",
           content: d.content || "",
         })),
         changeRequests: changeRequests.map((cr) => ({
           id: cr.requestNumber || cr.id,
           title: cr.requestedChange,
-          value: isEmployee ? null : cr.costImpactAmount,
+          value: hideFinancials ? null : cr.costImpactAmount,
           status: cr.status || "PENDING",
           date: safeFormatDate(cr.createdAt, "Recently"),
         })),
@@ -172,214 +212,194 @@ export async function GET() {
       };
     });
 
-    return NextResponse.json({ success: true, data: formatted });
-  } catch (error: any) {
-    console.error("GET /api/projects error:", error?.message || error, error?.stack);
-    return NextResponse.json({ success: false, error: error?.message || "Failed to fetch projects" }, { status: 500 });
+    return NextResponse.json({
+      success: true,
+      data: formatted,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  } catch (error) {
+    console.error("GET /api/projects error:", error);
+    return NextResponse.json({ success: false, error: "Failed to fetch projects" }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
   await ensureDbReady();
-  const authRes = await requireAuth();
+  const authRes = await requireRole(["OWNER", "SALES"], "projects");
   if (authRes instanceof NextResponse) return authRes;
 
-  // Allow OWNER, SUB_ADMIN, SALES, EMPLOYEE
-  if (!["OWNER", "SUB_ADMIN", "SALES", "EMPLOYEE"].includes(authRes.activeRole)) {
-    return NextResponse.json({ success: false, error: "Forbidden: Role not authorized" }, { status: 403 });
-  }
-
   try {
-    const body = await req.json();
+    const rawBody = await req.json().catch(() => null);
+    const parsed = projectCreateSchema.safeParse({
+      ...rawBody,
+      targetDeadline: rawBody?.targetDeadline ?? rawBody?.deadline,
+    });
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid project payload" },
+        { status: 400 }
+      );
+    }
 
-    // 1. Handle or Auto-generate Client
+    const body = parsed.data;
+    const suffix = `${Date.now().toString().slice(-5)}${crypto.randomInt(10, 99)}`;
+
+    // Require explicit clientId OR clientName (NEVER silently attach to an arbitrary firstClient)
     let targetClientId = body.clientId;
-    if (!targetClientId && body.clientName) {
+    if (targetClientId) {
+      const clientExists = await prisma.client.findUnique({
+        where: { id: targetClientId },
+        select: { id: true },
+      });
+      if (!clientExists) {
+        return NextResponse.json({ success: false, error: "Specified client not found" }, { status: 404 });
+      }
+    } else if (body.clientName) {
       let existingClient = await prisma.client.findFirst({
-        where: { companyName: { equals: body.clientName.trim() } },
+        where: { companyName: { equals: body.clientName } },
+        select: { id: true },
       });
       if (!existingClient) {
-        let clientNumber = `CLT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-        while (await prisma.client.findUnique({ where: { clientNumber } })) {
-          clientNumber = `CLT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-        }
-
         const safeSlug = body.clientName.toLowerCase().replace(/[^a-z0-9]/g, "") || "client";
         existingClient = await prisma.client.create({
           data: {
-            clientNumber,
-            companyName: body.clientName.trim(),
-            phone: "+91 98000 00000",
-            email: `contact-${Date.now().toString().slice(-4)}@${safeSlug}.com`,
+            clientNumber: `CLT-${new Date().getFullYear()}-${suffix}`,
+            companyName: body.clientName,
+            phone: body.clientPhone || "0000000000",
+            email: body.clientEmail || `contact-${suffix}@${safeSlug}.local`,
             createdById: authRes.id,
           },
+          select: { id: true },
         });
       }
       targetClientId = existingClient.id;
-    } else if (!targetClientId) {
-      const firstClient = await prisma.client.findFirst();
-      if (firstClient) {
-        targetClientId = firstClient.id;
-      } else {
-        let clientNumber = `CLT-${new Date().getFullYear()}-001`;
-        while (await prisma.client.findUnique({ where: { clientNumber } })) {
-          clientNumber = `CLT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-        }
-        const newClient = await prisma.client.create({
-          data: {
-            clientNumber,
-            companyName: "Default Client Account",
-            phone: "+91 98000 00000",
-            email: `contact-${Date.now().toString().slice(-4)}@client.com`,
-            createdById: authRes.id,
-          },
-        });
-        targetClientId = newClient.id;
-      }
+    } else {
+      return NextResponse.json(
+        { success: false, error: "Either clientId or clientName is required" },
+        { status: 400 }
+      );
     }
 
-    // 2. Generate collision-free project number
-    let uniqueCode = `PRJ-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
-    while (await prisma.project.findUnique({ where: { projectNumber: uniqueCode } })) {
-      uniqueCode = `PRJ-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    }
+    const uniqueCode = `PRJ-${new Date().getFullYear()}-${suffix}`;
 
-    const parsedContractValue = Number(body.contractValue) || 0;
-    const parsedTargetDeadline = safeParseDate(body.deadline || body.targetDeadline);
-
-    const data: any = {
-      projectNumber: uniqueCode,
-      name: body.name || "New Digital Solution",
-      clientId: targetClientId,
-      description: body.description || null,
-      scopeText: body.scopeText || null,
-      contractValue: parsedContractValue,
-      status: body.status || "PLANNING",
-      priority: body.priority || "HIGH",
-      progressPercentage: body.progressPercentage !== undefined ? Number(body.progressPercentage) : 0,
-      targetDeadline: parsedTargetDeadline,
-      stagingUrl: body.stagingUrl || null,
-      liveUrl: body.liveUrl || null,
-      designUrl: body.designUrl || null,
-      createdById: authRes.id,
-    };
-
-    // 3. Handle initial assignments
     const membershipsToCreate: any[] = [];
-
     if (body.assigneeId) {
       const emp = await prisma.employee.findFirst({
         where: {
-          OR: [
-            { id: body.assigneeId },
-            { userId: body.assigneeId },
-            { employeeIdCode: body.assigneeId },
-          ],
+          OR: [{ id: body.assigneeId }, { userId: body.assigneeId }, { employeeIdCode: body.assigneeId }],
         },
+        select: { id: true },
       });
       if (emp) {
         membershipsToCreate.push({
           employeeId: emp.id,
-          roleInProject: body.assigneeRole || "TM",
+          roleInProject: rawBody?.assigneeRole || "TM",
           isActive: true,
           assignedById: authRes.id,
         });
       }
-    }
-
-    // Auto-membership for Employee creators if not designated
-    if (authRes.activeRole === "EMPLOYEE" && authRes.employeeId) {
-      const alreadyAssigned = membershipsToCreate.some((m) => m.employeeId === authRes.employeeId);
-      if (!alreadyAssigned) {
-        membershipsToCreate.push({
-          employeeId: authRes.employeeId,
-          roleInProject: "Web Developer",
-          isActive: true,
-          assignedById: authRes.id,
-        });
-      }
-    }
-
-    if (membershipsToCreate.length > 0) {
-      data.memberships = {
-        create: membershipsToCreate,
-      };
     }
 
     const newProject = await prisma.project.create({
-      data,
+      data: {
+        projectNumber: uniqueCode,
+        name: body.name,
+        clientId: targetClientId,
+        description: body.description ?? null,
+        scopeText: body.scopeText ?? null,
+        contractValue: body.contractValue,
+        status: body.status,
+        priority: body.priority,
+        progressPercentage: 0,
+        startDate: body.startDate ?? null,
+        targetDeadline: body.targetDeadline ?? null,
+        stagingUrl: body.stagingUrl ?? null,
+        liveUrl: body.liveUrl ?? null,
+        designUrl: body.designUrl ?? null,
+        createdById: authRes.id,
+        ...(membershipsToCreate.length > 0 ? { memberships: { create: membershipsToCreate } } : {}),
+      },
       include: {
-        client: true,
+        client: { select: { id: true, companyName: true } },
         memberships: {
           include: {
             employee: {
-              include: { user: true },
+              select: { id: true, userId: true, user: { select: { id: true, name: true } } },
             },
           },
         },
       },
     });
 
-    // Notify assigned employees
-    for (const mem of newProject.memberships) {
-      if (mem.employee?.userId && mem.employee.userId !== authRes.id) {
-        try {
-          await createAndSendNotification({
+    await logActivityEvent({
+      eventType: "PROJECT_CREATED",
+      actorId: authRes.id,
+      entityType: "PROJECT",
+      entityId: newProject.id,
+      clientId: newProject.clientId,
+      projectId: newProject.id,
+      metadata: { projectNumber: newProject.projectNumber, name: newProject.name },
+    });
+
+    await Promise.allSettled(
+      newProject.memberships
+        .filter((m) => m.employee?.userId && m.employee.userId !== authRes.id)
+        .map((mem) =>
+          createAndSendNotification({
             recipientId: mem.employee.userId,
-            title: `📁 Project Assigned: ${newProject.name}`,
+            title: `Project Assigned: ${newProject.name}`,
             message: `You have been allocated to "${newProject.name}" as ${mem.roleInProject}.`,
             type: "PROJECT_ASSIGNMENT",
             urgency: "HIGH",
             linkUrl: `/projects/${newProject.id}`,
-          });
-        } catch (notifErr) {
-          console.warn("Notification send warning:", notifErr);
-        }
-      }
-    }
+          })
+        )
+    );
 
-    const isEmployee = authRes.activeRole === "EMPLOYEE";
-
-    const formattedProject = {
-      id: newProject.id,
-      projectCode: newProject.projectNumber,
-      name: newProject.name,
-      clientId: newProject.clientId,
-      clientName: newProject.client ? newProject.client.companyName : "Client Account",
-      tmId: newProject.memberships[0]?.employeeId || "UNASSIGNED",
-      tmName: newProject.memberships[0]?.employee?.user?.name || "Unassigned",
-      progress: newProject.progressPercentage,
-      currentStage: newProject.status,
-      status: newProject.status,
-      priority: newProject.priority,
-      contractValue: isEmployee ? null : newProject.contractValue,
-      paidValue: isEmployee ? null : 0,
-      overdueValue: isEmployee ? null : 0,
-      deadline: safeFormatDate(newProject.targetDeadline, "TBD"),
-      targetDeadline: newProject.targetDeadline,
-      stagingUrl: newProject.stagingUrl,
-      liveUrl: newProject.liveUrl,
-      designUrl: newProject.designUrl,
-      health: newProject.priority === "URGENT" || newProject.priority === "HIGH" ? "AT_RISK" : "ON_TRACK",
-      scopeItems: newProject.scopeText ? newProject.scopeText.split("\n").filter(Boolean) : [],
-      teamMembers: newProject.memberships.map((m) => ({
-        id: m.id,
-        employeeId: m.employeeId,
-        name: m.employee?.user?.name || "Team Member",
-        role: m.roleInProject,
-        active: m.isActive,
-        assignedDate: safeFormatDate(m.assignedAt, "Recently"),
-      })),
-      removalHistory: [],
-      tasks: [],
-      livingDocs: [],
-      changeRequests: [],
-      clientUpdates: [],
-    };
-
-    return NextResponse.json({ success: true, data: formattedProject });
-  } catch (error: any) {
-    console.error("POST /api/projects error:", error?.message || error, error?.stack);
-    return NextResponse.json({ success: false, error: error?.message || "Failed to create project" }, { status: 500 });
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          id: newProject.id,
+          projectCode: newProject.projectNumber,
+          name: newProject.name,
+          clientId: newProject.clientId,
+          clientName: newProject.client?.companyName || "Client Account",
+          tmId: newProject.memberships[0]?.employeeId || "UNASSIGNED",
+          tmName: newProject.memberships[0]?.employee?.user?.name || "Unassigned",
+          progress: newProject.progressPercentage,
+          currentStage: newProject.status,
+          status: newProject.status,
+          priority: newProject.priority,
+          contractValue: newProject.contractValue,
+          paidValue: 0,
+          overdueValue: 0,
+          deadline: safeFormatDate(newProject.targetDeadline, "TBD"),
+          targetDeadline: newProject.targetDeadline,
+          stagingUrl: newProject.stagingUrl,
+          liveUrl: newProject.liveUrl,
+          designUrl: newProject.designUrl,
+          health: newProject.priority === "URGENT" || newProject.priority === "HIGH" ? "AT_RISK" : "ON_TRACK",
+          scopeItems: newProject.scopeText ? newProject.scopeText.split("\n").filter(Boolean) : [],
+          teamMembers: newProject.memberships.map((m) => ({
+            id: m.id,
+            employeeId: m.employeeId,
+            name: m.employee?.user?.name || "Team Member",
+            role: m.roleInProject,
+            active: m.isActive,
+            assignedDate: safeFormatDate(m.assignedAt, "Recently"),
+          })),
+          removalHistory: [],
+          tasks: [],
+          livingDocs: [],
+          changeRequests: [],
+          clientUpdates: [],
+        },
+      },
+      { status: 201 }
+    );
+  } catch (error) {
+    console.error("POST /api/projects error:", error);
+    return NextResponse.json({ success: false, error: "Failed to create project" }, { status: 500 });
   }
 }

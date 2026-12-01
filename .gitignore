@@ -10,19 +10,32 @@
 
 # Production & Local Database Files (SQLite)
 prisma/*.db
-prisma/*.db-journal
+prisma/*.db-*
+prisma/data/
+production-data/
+uploads/
+public/uploads/
+backups/
 *.sqlite
-*.sqlite-journal
+*.sqlite-*
 *.db
+*.db-*
+
+# Archives & Exports
+*.zip
+*.tar.gz
+*.sql
 
 # Environment & Secret Configuration
 .env
-.env*.local
-.env.production
-.env.staging
-.env.development
+.env.*
+!.env.example
+!.env.test
 
-# Debug Logs
+# Test / Debug Artifacts
+playwright-report/
+test-results/
+scratch/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

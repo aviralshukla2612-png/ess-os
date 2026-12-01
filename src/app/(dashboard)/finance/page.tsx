@@ -1,86 +1,213 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { IndianRupee, Plus, AlertCircle, CheckCircle2, Sparkles, TrendingUp } from "lucide-react";
+import {
+  Plus,
+  AlertCircle,
+  CheckCircle2,
+  TrendingUp,
+  Search,
+  RefreshCw,
+} from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import { BottomSheet } from "@/components/ui/BottomSheet";
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { apiUrl } from "@/lib/config";
+
+interface InvoiceRow {
+  id: string;
+  invoiceNumber: string;
+  title: string;
+  companyName: string;
+  projectName: string;
+  amount: number;
+  taxAmount: number;
+  grandTotal: number;
+  issueDate: string;
+  dueDate: string;
+  status: string;
+}
+
+interface ProjectOption {
+  id: string;
+  name: string;
+  clientName?: string;
+}
 
 export default function FinancePage() {
   const { showToast } = useToast();
   const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [confirmInvoice, setConfirmInvoice] = useState<InvoiceRow | null>(null);
+
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+
   const [formData, setFormData] = useState({
-    project: "",
+    projectId: "",
     title: "",
     amount: "",
+    taxRate: "18",
     dueDate: "",
-    notes: ""
+    notes: "",
   });
 
   const [financeMetrics, setFinanceMetrics] = useState<{
     totalContractedRevenue: number;
     totalCollectedRevenue: number;
     totalPendingCollection: number;
-    invoices: any[];
+    overdueBilling: number;
+    invoices: InvoiceRow[];
+    totalCount: number;
   }>({
     totalContractedRevenue: 0,
     totalCollectedRevenue: 0,
     totalPendingCollection: 0,
+    overdueBilling: 0,
     invoices: [],
+    totalCount: 0,
   });
+
+  const fetchFinanceData = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "25",
+        status: statusFilter,
+      });
+      if (search.trim()) params.set("search", search.trim());
+
+      const res = await fetch(apiUrl(`/api/finance?${params.toString()}`));
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to load finance data");
+      }
+
+      const d = json.data;
+      setFinanceMetrics({
+        totalContractedRevenue: d.metrics?.totalBilling || 0,
+        totalCollectedRevenue: d.metrics?.paidBilling || 0,
+        totalPendingCollection:
+          (d.metrics?.pendingBilling || 0) + (d.metrics?.overdueBilling || 0),
+        overdueBilling: d.metrics?.overdueBilling || 0,
+        invoices: Array.isArray(d.invoices) ? d.invoices : [],
+        totalCount: d.pagination?.total ?? (d.invoices?.length || 0),
+      });
+      setTotalPages(d.pagination?.totalPages || 1);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Unable to load financial data");
+    } finally {
+      setLoading(false);
+    }
+  }, [page, statusFilter, search]);
 
   useEffect(() => {
     fetchFinanceData();
+  }, [fetchFinanceData]);
+
+  useEffect(() => {
+    fetch(apiUrl("/api/projects?limit=100"))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.success && Array.isArray(d.data)) {
+          setProjects(
+            d.data.map((p: any) => ({
+              id: p.id,
+              name: p.name,
+              clientName: p.clientName || p.client?.companyName,
+            }))
+          );
+        }
+      })
+      .catch(() => {});
   }, []);
 
-  const fetchFinanceData = async () => {
+  const handleCreateInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    if (!formData.projectId) {
+      showToast("Please select a project.", "error");
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const res = await fetch("/crmtesting/api/finance");
-      const json = await res.json();
-      if (json.success && json.data) {
-        setFinanceMetrics({
-          totalContractedRevenue: json.data.metrics?.totalBilling || 0,
-          totalCollectedRevenue: json.data.metrics?.paidBilling || 0,
-          totalPendingCollection: (json.data.metrics?.pendingBilling || 0) + (json.data.metrics?.overdueBilling || 0),
-          invoices: Array.isArray(json.data.invoices) ? json.data.invoices : [],
-        });
+      const res = await fetch(apiUrl("/api/finance"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: formData.projectId,
+          title: formData.title.trim(),
+          amount: Number(formData.amount),
+          taxRate: Number(formData.taxRate || 0),
+          dueDate: formData.dueDate,
+          notes: formData.notes.trim() || undefined,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to generate invoice");
       }
-    } catch (e) {
-      console.error(e);
+
+      showToast(
+        `Invoice ${json.data?.invoiceNumber || ""} created (₹${Number(
+          json.data?.grandTotal || formData.amount
+        ).toLocaleString("en-IN")}).`,
+        "success"
+      );
+      setIsInvoiceOpen(false);
+      setFormData({ projectId: "", title: "", amount: "", taxRate: "18", dueDate: "", notes: "" });
+      fetchFinanceData();
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Failed to create invoice", "error");
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleCreateInvoice = (e: React.FormEvent) => {
-    e.preventDefault();
-    showToast(`✓ Invoice INV-2026-004 generated for ₹${formData.amount || "1,00,000"}`, "success");
-    setIsInvoiceOpen(false);
-    setFormData({ project: "", title: "", amount: "", dueDate: "", notes: "" });
+  const handleMarkPaid = async (inv: InvoiceRow) => {
+    setUpdatingId(inv.id);
+    try {
+      const res = await fetch(apiUrl(`/api/finance/${inv.id}`), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "PAID" }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to update invoice status");
+      }
+      showToast(`Invoice ${inv.invoiceNumber} marked as paid.`, "success");
+      fetchFinanceData();
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Failed to mark invoice paid", "error");
+    } finally {
+      setUpdatingId(null);
+    }
   };
 
-  const milestones = financeMetrics.invoices.map((inv) => ({
-    id: inv.id,
-    project: inv.project?.name || "Client Project",
-    title: `Milestone Invoice ${inv.invoiceNumber}`,
-    amount: `₹${inv.grandTotal?.toLocaleString("en-IN") || "0"}`,
-    status: inv.status || "PENDING",
-    dueDate: inv.dueDate ? new Date(inv.dueDate).toLocaleDateString() : "TBD",
-    invoiceNumber: inv.invoiceNumber,
-  }));
-
   return (
-    <div className="space-y-8 pb-16">
+    <div className="space-y-6 pb-10">
       <PageHeader
         title="Finance & Invoices"
-        description="Project payment milestones, invoice tracking, collection schedules, and revenue receipts."
-        badge="FINANCIAL CONTROL"
-        icon={<IndianRupee className="w-7 h-7 text-indigo-600 dark:text-indigo-400 animate-pulse" />}
+        description="Project payment milestones, invoice register, and collection tracking."
         actions={
           <button
+            type="button"
             onClick={() => setIsInvoiceOpen(true)}
-            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2"
+            className="h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium text-xs transition-colors inline-flex items-center gap-1.5"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ Create Invoice</span>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Create Invoice</span>
           </button>
         }
       />
@@ -88,183 +215,386 @@ export default function FinancePage() {
       <BottomSheet
         isOpen={isInvoiceOpen}
         onClose={() => setIsInvoiceOpen(false)}
-        title="Create New Milestone Invoice"
-        subtitle="Generate milestone payment invoice and link to client portal."
+        title="Create Milestone Invoice"
+        subtitle="Generate an invoice linked to a client project."
       >
-        <form onSubmit={handleCreateInvoice} className="space-y-5 text-xs mt-2">
-          
-          <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Project</label>
-            <div className="relative">
-              <select
-                required
-                value={formData.project}
-                onChange={(e) => setFormData({...formData, project: e.target.value})}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 pr-10 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all appearance-none cursor-pointer"
-              >
-                <option value="" disabled>Select Project...</option>
-                <option value="project_1">Acme Corp - Website Redesign</option>
-                <option value="project_2">GlobalTech - Mobile App</option>
-                <option value="project_3">Nexus - Dashboard Development</option>
-              </select>
-              <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-              </div>
-            </div>
+        <form onSubmit={handleCreateInvoice} className="space-y-4 text-xs">
+          <div className="space-y-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-medium block">Project</label>
+            <select
+              required
+              value={formData.projectId}
+              onChange={(e) => setFormData({ ...formData, projectId: e.target.value })}
+              className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+            >
+              <option value="" disabled>
+                {projects.length === 0 ? "No active projects found" : "Select project..."}
+              </option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} {p.clientName ? `— ${p.clientName}` : ""}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Milestone Title</label>
+          <div className="space-y-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+              Milestone Title
+            </label>
             <input
               type="text"
               required
               value={formData.title}
-              onChange={(e) => setFormData({...formData, title: e.target.value})}
+              onChange={(e) => setFormData({ ...formData, title: e.target.value })}
               placeholder="e.g. Design Sign-off & Handover"
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all placeholder:text-slate-400"
+              className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Invoice Amount (₹)</label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-medium">₹</span>
-                <input
-                  type="number"
-                  required
-                  value={formData.amount}
-                  onChange={(e) => setFormData({...formData, amount: e.target.value})}
-                  placeholder="100000"
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 pl-7 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all placeholder:text-slate-400"
-                />
-              </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+                Base Amount (₹)
+              </label>
+              <input
+                type="number"
+                required
+                min={1}
+                step="0.01"
+                value={formData.amount}
+                onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+                placeholder="100000"
+                className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 tabular-nums outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
             </div>
-            <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Due Date</label>
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">GST (%)</label>
+              <input
+                type="number"
+                min={0}
+                max={28}
+                step="0.5"
+                value={formData.taxRate}
+                onChange={(e) => setFormData({ ...formData, taxRate: e.target.value })}
+                className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 tabular-nums outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">Due Date</label>
               <input
                 type="date"
                 required
                 value={formData.dueDate}
-                onChange={(e) => setFormData({...formData, dueDate: e.target.value})}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all [color-scheme:light] dark:[color-scheme:dark]"
+                onChange={(e) => setFormData({ ...formData, dueDate: e.target.value })}
+                className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 [color-scheme:light] dark:[color-scheme:dark]"
               />
             </div>
           </div>
 
-          <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Notes / Terms (Optional)</label>
-              <textarea
-                value={formData.notes}
-                onChange={(e) => setFormData({...formData, notes: e.target.value})}
-                placeholder="Any additional notes for the client..."
-                rows={2}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all resize-none placeholder:text-slate-400"
-              />
+          <div className="space-y-1.5">
+            <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+              Notes (Optional)
+            </label>
+            <textarea
+              value={formData.notes}
+              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+              placeholder="Payment schedule or GST notes..."
+              rows={2}
+              className="w-full p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 resize-none"
+            />
           </div>
 
-          <div className="pt-2">
-            <button
-              type="submit"
-              className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm shadow-indigo-500/20 transition-all flex items-center justify-center gap-2 group"
-            >
-              <Sparkles className="w-4 h-4 group-hover:scale-110 transition-transform" />
-              Generate Invoice PDF & Send to Client
-            </button>
-          </div>
+          <button
+            type="submit"
+            disabled={submitting || projects.length === 0}
+            className="w-full h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-zinc-900 font-medium text-xs transition-colors"
+          >
+            {submitting ? "Creating Invoice..." : "Create Invoice"}
+          </button>
         </form>
       </BottomSheet>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800/80 shadow-xs dark:shadow-xl space-y-2 group hover:-translate-y-1 transition-all duration-200">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Contracted Revenue</span>
-            <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-              <TrendingUp className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            </div>
-          </div>
-          <div className="text-3xl font-extrabold text-slate-900 dark:text-slate-100 font-mono">
-            ₹{(financeMetrics.totalContractedRevenue / 100000).toFixed(1)} Lakh
-          </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Active Enterprise Contracts</div>
-        </div>
+      <ConfirmModal
+        isOpen={Boolean(confirmInvoice)}
+        onClose={() => setConfirmInvoice(null)}
+        onConfirm={() => {
+          if (confirmInvoice) void handleMarkPaid(confirmInvoice);
+        }}
+        title="Confirm Payment Receipt"
+        message={
+          confirmInvoice
+            ? `Mark invoice ${confirmInvoice.invoiceNumber} (₹${confirmInvoice.grandTotal.toLocaleString("en-IN")}) as paid and update client outstanding balance?`
+            : ""
+        }
+        confirmText="Mark as Paid"
+      />
 
-        <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800/80 shadow-xs dark:shadow-xl space-y-2 group hover:-translate-y-1 transition-all duration-200">
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("ALL");
+            setPage(1);
+          }}
+          className={`text-left bg-white dark:bg-[#111113] rounded-lg p-4 border transition-colors space-y-2 ${
+            statusFilter === "ALL"
+              ? "border-zinc-400 dark:border-zinc-600"
+              : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700"
+          }`}
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Collected</span>
-            <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            </div>
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Total Billed Revenue
+            </span>
+            <TrendingUp className="w-4 h-4 text-zinc-400" />
           </div>
-          <div className="text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">
-            ₹{(financeMetrics.totalCollectedRevenue / 100000).toFixed(1)} Lakh
+          <div className="text-2xl font-semibold tracking-tight tabular-nums text-zinc-950 dark:text-zinc-50">
+            ₹{financeMetrics.totalContractedRevenue.toLocaleString("en-IN")}
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Cleared Milestones</div>
-        </div>
+          <div className="text-xs text-zinc-500 dark:text-zinc-400">All active invoices</div>
+        </button>
 
-        <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800/80 shadow-xs dark:shadow-xl space-y-2 group hover:-translate-y-1 transition-all duration-200">
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("PAID");
+            setPage(1);
+          }}
+          className={`text-left bg-white dark:bg-[#111113] rounded-lg p-4 border transition-colors space-y-2 ${
+            statusFilter === "PAID"
+              ? "border-emerald-500/70"
+              : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700"
+          }`}
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Collections</span>
-            <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-            </div>
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Total Collected
+            </span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-3xl font-extrabold text-rose-600 dark:text-rose-400 font-mono">
-            ₹{(financeMetrics.totalPendingCollection / 100000).toFixed(1)} Lakh
+          <div className="text-2xl font-semibold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
+            ₹{financeMetrics.totalCollectedRevenue.toLocaleString("en-IN")}
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Overdue & Upcoming</div>
-        </div>
+          <div className="text-xs text-zinc-500 dark:text-zinc-400">Cleared payments</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter("OVERDUE");
+            setPage(1);
+          }}
+          className={`text-left bg-white dark:bg-[#111113] rounded-lg p-4 border transition-colors space-y-2 ${
+            statusFilter === "OVERDUE"
+              ? "border-red-500/70"
+              : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              Pending &amp; Overdue
+            </span>
+            <AlertCircle className="w-4 h-4 text-red-500" />
+          </div>
+          <div className="text-2xl font-semibold tracking-tight tabular-nums text-red-600 dark:text-red-400">
+            ₹{financeMetrics.totalPendingCollection.toLocaleString("en-IN")}
+          </div>
+          <div className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+            Overdue: ₹{financeMetrics.overdueBilling.toLocaleString("en-IN")}
+          </div>
+        </button>
       </div>
 
-      {/* Payment Milestones Log */}
-      <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-8 shadow-xl dark:shadow-2xl space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4">
-          <div className="space-y-1">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-              Project Payment Milestones Log
+      {/* Invoice Register */}
+      <div className="bg-white dark:bg-[#111113] rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">
+              Invoice Register
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">All payment receipts and invoice registers.</p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+              {financeMetrics.totalCount} {financeMetrics.totalCount === 1 ? "invoice" : "invoices"} matching filter
+            </p>
           </div>
-          <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20">
-            {milestones.length} Invoices
-          </span>
-        </div>
 
-        <div className="space-y-4 text-xs">
-          {milestones.map((m) => (
-            <div
-              key={m.id}
-              className="p-5 rounded-2xl bg-slate-50/80 dark:bg-slate-950/40 border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-4 shadow-xs dark:shadow-lg hover:border-indigo-500/40 transition-all"
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-bold text-indigo-700 dark:text-indigo-400 px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20">
-                    {m.invoiceNumber}
-                  </span>
-                  <h4 className="font-bold text-slate-900 dark:text-slate-100 text-sm">{m.title}</h4>
-                </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 font-medium pt-0.5">📌 {m.project} • Due: {m.dueDate}</div>
-              </div>
-
-              <div className="text-right space-y-1">
-                <div className="font-mono font-bold text-base text-slate-900 dark:text-slate-100">{m.amount}</div>
-                <span
-                  className={`text-[10px] font-bold px-3 py-1 rounded-full border font-mono uppercase tracking-wider ${
-                    m.status === "PAID"
-                      ? "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/20"
-                      : m.status === "OVERDUE"
-                      ? "bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-500/20"
-                      : "bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border-indigo-200 dark:border-indigo-500/20"
-                  }`}
-                >
-                  {m.status}
-                </span>
-              </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search invoice, client, project..."
+                className="h-8 pl-8 pr-3 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none focus:border-blue-600 w-56"
+              />
             </div>
-          ))}
+
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 outline-none focus:border-blue-600"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="UNPAID">Unpaid</option>
+              <option value="OVERDUE">Overdue</option>
+              <option value="PAID">Paid</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+          </div>
         </div>
+
+        {loading ? (
+          <div className="p-4 space-y-2.5">
+            {[1, 2, 3].map((n) => (
+              <div key={n} className="h-14 rounded-md bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
+            ))}
+          </div>
+        ) : error ? (
+          <div className="p-8 text-center space-y-3">
+            <p className="text-sm font-medium text-red-600 dark:text-red-400">{error}</p>
+            <button
+              type="button"
+              onClick={fetchFinanceData}
+              className="h-8 px-3 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : financeMetrics.invoices.length === 0 ? (
+          <div className="p-10 text-center space-y-2.5">
+            <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">No invoices found</p>
+            <p className="text-xs text-zinc-500">
+              Create your first milestone invoice to start tracking collections.
+            </p>
+            <button
+              type="button"
+              onClick={() => setIsInvoiceOpen(true)}
+              className="h-8 px-3 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Create Invoice</span>
+            </button>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-zinc-50 dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">Invoice</th>
+                  <th className="px-4 py-2.5 font-medium">Client &amp; Project</th>
+                  <th className="px-4 py-2.5 font-medium">Due Date</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Amount</th>
+                  <th className="px-4 py-2.5 font-medium">Status</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+                {financeMetrics.invoices.map((inv) => (
+                  <tr
+                    key={inv.id}
+                    className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40 transition-colors"
+                  >
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-zinc-950 dark:text-zinc-50 text-[13px]">
+                        {inv.title}
+                      </div>
+                      <div className="font-mono text-[11px] text-zinc-500 mt-0.5">
+                        {inv.invoiceNumber}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="text-zinc-800 dark:text-zinc-200 font-medium">
+                        {inv.companyName}
+                      </div>
+                      <div className="text-[11px] text-zinc-500">{inv.projectName}</div>
+                    </td>
+                    <td className="px-4 py-3 text-zinc-600 dark:text-zinc-400 tabular-nums whitespace-nowrap">
+                      {new Date(inv.dueDate).toLocaleDateString("en-IN", {
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold text-[13px] tabular-nums text-zinc-950 dark:text-zinc-50 whitespace-nowrap">
+                      ₹{Number(inv.grandTotal || 0).toLocaleString("en-IN")}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+                          inv.status === "PAID"
+                            ? "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-500/20"
+                            : inv.status === "OVERDUE"
+                            ? "bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-400 border-red-200/80 dark:border-red-500/20"
+                            : "bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-200/80 dark:border-amber-500/20"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            inv.status === "PAID"
+                              ? "bg-emerald-500"
+                              : inv.status === "OVERDUE"
+                              ? "bg-red-500"
+                              : "bg-amber-500"
+                          }`}
+                        />
+                        {inv.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      {inv.status !== "PAID" && inv.status !== "CANCELLED" ? (
+                        <button
+                          type="button"
+                          disabled={updatingId === inv.id}
+                          onClick={() => setConfirmInvoice(inv)}
+                          className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium text-xs transition-colors"
+                        >
+                          {updatingId === inv.id ? "Saving..." : "Mark Paid"}
+                        </button>
+                      ) : (
+                        <span className="text-zinc-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {totalPages > 1 && (
+          <div className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs">
+            <span className="text-zinc-500 tabular-nums">
+              Page {page} of {totalPages}
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 disabled:opacity-40 font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="h-8 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 disabled:opacity-40 font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

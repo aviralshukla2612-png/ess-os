@@ -16,6 +16,7 @@ model User {
   department          String
   activeRole          String              @default("EMPLOYEE")
   subAdminPermissions String?             @default("[]")
+  tokenVersion        Int                 @default(1)
   avatarUrl           String?
   isActive            Boolean             @default(true)
   createdAt           DateTime            @default(now())
@@ -23,6 +24,7 @@ model User {
   activityEvents      ActivityEvent[]
   approvedChanges     ChangeRequest[]     @relation("ChangeApprover")
   createdClients      Client[]
+  clientNotes         ClientNote[]        @relation("ClientNoteAuthor")
   createdDiscussions  ClientDiscussion[]
   clientUpdates       ClientUpdate[]
   docVersions         DocumentVersion[]
@@ -39,6 +41,7 @@ model User {
   removedMemberships  ProjectMembership[] @relation("MembershipRemover")
   assignedMemberships ProjectMembership[] @relation("MembershipAssigner")
   projectNotes        ProjectNote[]
+  createdQuotes       Quote[]             @relation("QuoteCreator")
   createdTasks        Task[]              @relation("TaskCreator")
   assignedTasks       Task[]              @relation("TaskAssignee")
   userRoles           UserRole[]
@@ -56,6 +59,7 @@ model UserFcmToken {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, token])
+  @@index([userId, updatedAt])
 }
 
 model Role {
@@ -114,6 +118,7 @@ model Lead {
   nextFollowupAt        DateTime?
   remarks               String?
   lostReason            String?
+  convertedClientId     String?
   createdById           String
   createdAt             DateTime       @default(now())
   updatedAt             DateTime       @updatedAt
@@ -121,8 +126,10 @@ model Lead {
   assignedSalesperson   User?          @relation("AssignedSalesperson", fields: [assignedSalespersonId], references: [id])
   activities            LeadActivity[]
   followups             LeadFollowup[]
+  quotes                Quote[]
 
   @@index([assignedSalespersonId])
+  @@index([createdById])
   @@index([status])
 }
 
@@ -140,6 +147,9 @@ model LeadFollowup {
   createdAt         DateTime  @default(now())
   salesperson       User      @relation(fields: [salespersonId], references: [id])
   lead              Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, status, scheduledAt])
+  @@index([salespersonId, status])
 }
 
 model LeadActivity {
@@ -150,6 +160,8 @@ model LeadActivity {
   detailsJson String?
   createdAt   DateTime @default(now())
   lead        Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, createdAt])
 }
 
 model Client {
@@ -168,11 +180,25 @@ model Client {
   updatedAt          DateTime            @updatedAt
   createdBy          User                @relation(fields: [createdById], references: [id])
   contacts           ClientContact[]
+  clientNotes        ClientNote[]
   portalTokens       ClientPortalToken[]
   invoices           Invoice[]
   projects           Project[]
+  quotes             Quote[]
 
   @@index([createdById])
+}
+
+model ClientNote {
+  id        String   @id @default(uuid())
+  clientId  String
+  authorId  String
+  content   String
+  createdAt DateTime @default(now())
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  author    User     @relation("ClientNoteAuthor", fields: [authorId], references: [id])
+
+  @@index([clientId, createdAt])
 }
 
 model ClientContact {
@@ -186,6 +212,35 @@ model ClientContact {
   createdAt   DateTime           @default(now())
   client      Client             @relation(fields: [clientId], references: [id], onDelete: Cascade)
   discussions ClientDiscussion[]
+
+  @@index([clientId])
+}
+
+model Quote {
+  id          String    @id @default(uuid())
+  quoteNumber String    @unique
+  leadId      String?
+  clientId    String?
+  clientName  String
+  title       String
+  itemsJson   String    @default("[]")
+  subtotal    Float     @default(0)
+  taxRate     Float     @default(18)
+  taxAmount   Float     @default(0)
+  grandTotal  Float     @default(0)
+  status      String    @default("DRAFT")
+  validUntil  DateTime?
+  notes       String?
+  createdById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  lead        Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  client      Client?   @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  createdBy   User      @relation("QuoteCreator", fields: [createdById], references: [id])
+
+  @@index([status])
+  @@index([createdById])
+  @@index([createdAt])
 }
 
 model ProjectType {
@@ -254,6 +309,9 @@ model ProjectMembership {
   assignedBy         User      @relation("MembershipAssigner", fields: [assignedById], references: [id])
   employee           Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   project            Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, employeeId, isActive])
+  @@index([employeeId, isActive])
 }
 
 model ProjectStage {
@@ -268,6 +326,8 @@ model ProjectStage {
   checklists         ProjectChecklist[]
   project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
   tasks              Task[]
+
+  @@index([projectId, orderIndex])
 }
 
 model ProjectChecklist {
@@ -338,6 +398,8 @@ model ProjectDocument {
   updatedBy   User              @relation("DocUpdater", fields: [updatedById], references: [id])
   createdBy   User              @relation("DocCreator", fields: [createdById], references: [id])
   project     Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, updatedAt])
 }
 
 model DocumentVersion {
@@ -350,6 +412,8 @@ model DocumentVersion {
   createdAt    DateTime        @default(now())
   updatedBy    User            @relation(fields: [updatedById], references: [id])
   document     ProjectDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId, version])
 }
 
 model ProjectNote {
@@ -361,6 +425,9 @@ model ProjectNote {
   createdAt  DateTime @default(now())
   author     User     @relation(fields: [authorId], references: [id])
   project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([authorId, createdAt])
 }
 
 model ClientDiscussion {
@@ -457,6 +524,7 @@ model Attendance {
   id                    String    @id @default(uuid())
   employeeId            String
   date                  DateTime  @default(now())
+  dateKey               String?
   punchIn               DateTime
   punchOut              DateTime?
   status                String    @default("PRESENT")
@@ -467,7 +535,9 @@ model Attendance {
   punchOutApprovedById  String?
   employee              Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
+  @@unique([employeeId, dateKey])
   @@index([employeeId, date])
+  @@index([punchOut, punchIn])
 }
 
 model EmployeeStatusEvent {
@@ -478,6 +548,8 @@ model EmployeeStatusEvent {
   endedAt    DateTime?
   notes      String?
   employee   Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, endedAt, startedAt])
 }
 
 model WorkSession {
@@ -493,6 +565,8 @@ model WorkSession {
   task            Task?     @relation(fields: [taskId], references: [id])
   project         Project?  @relation(fields: [projectId], references: [id])
   employee        Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, startedAt])
 }
 
 model PaymentMilestone {
@@ -510,6 +584,8 @@ model PaymentMilestone {
   notes                String?
   createdAt            DateTime  @default(now())
   project              Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, dueDate])
 }
 
 model Invoice {
@@ -531,6 +607,7 @@ model Invoice {
   @@index([clientId])
   @@index([projectId])
   @@index([status])
+  @@index([dueDate])
 }
 
 model ClientPortalToken {
@@ -543,6 +620,8 @@ model ClientPortalToken {
   createdAt DateTime @default(now())
   project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, projectId, isActive])
 }
 
 model ClientUpdate {
@@ -575,6 +654,10 @@ model ActivityEvent {
   metadataJson String?
   createdAt    DateTime @default(now())
   actor        User     @relation(fields: [actorId], references: [id])
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
 }
 
 model Notification {
@@ -587,33 +670,33 @@ model Notification {
   isRead      Boolean  @default(false)
   createdAt   DateTime @default(now())
   recipient   User     @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, isRead, createdAt])
 }
 
 model LeaveRequest {
-  id              String   @id @default(uuid())
+  id              String    @id @default(uuid())
   employeeId      String
-  leaveType       String   // SICK, CASUAL, PAID
+  leaveType       String
   startDate       DateTime
   endDate         DateTime
-  days            Float    @default(1)
+  days            Float     @default(1)
   reason          String
-  status          String   @default("PENDING") // PENDING, APPROVED, REJECTED
+  status          String    @default("PENDING")
   approvedById    String?
   approvedAt      DateTime?
   rejectionReason String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  
-  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  approvedBy      User?    @relation("LeaveApprover", fields: [approvedById], references: [id])
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  employee        Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  approvedBy      User?     @relation("LeaveApprover", fields: [approvedById], references: [id])
 
   @@index([employeeId])
   @@index([status])
 }
 
-
 model SystemSetting {
-  id    String @id @default("singleton")
+  id    String @id @default(uuid())
   key   String @unique
   value String
 }
@@ -624,6 +707,8 @@ model CompanyHoliday {
   date        DateTime
   description String?
   createdAt   DateTime @default(now())
+
+  @@index([date])
 }
 
 model ClientWebsite {
@@ -640,10 +725,9 @@ model ClientWebsite {
   createdById       String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
-
   createdBy         User?     @relation("WebsiteCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([createdById])
   @@index([clientName])
+  @@index([serverDate])
 }
-

@@ -1,7 +1,7 @@
 {
   "crons": [
     {
-      "path": "/api/cron/auto-punch-out",
+      "path": "/crmtesting/api/cron/auto-punch-out",
       "schedule": "29 18 * * *"
     }
   ]

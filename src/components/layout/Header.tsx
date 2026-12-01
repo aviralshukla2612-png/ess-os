@@ -1,13 +1,26 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { Search, ChevronDown, LogOut, Coffee, Play, Power, Sparkles, Clock, ShieldCheck, Hourglass } from "lucide-react";
+import {
+  Search,
+  ChevronDown,
+  LogOut,
+  Coffee,
+  Play,
+  Power,
+  Clock,
+  ShieldCheck,
+  Hourglass,
+  Bot,
+  Menu,
+} from "lucide-react";
 import { ThemeToggle } from "../ui/ThemeToggle";
 import { BottomSheet } from "../ui/BottomSheet";
 import { NotificationDropdown } from "./NotificationDropdown";
 import { useWorkClock } from "@/lib/workClockContext";
 import { useToast } from "@/components/ui/Toast";
+import { apiUrl, BASE_PATH } from "@/lib/config";
 
 interface Props {
   currentUser: {
@@ -16,16 +29,51 @@ interface Props {
     role: string;
     designation?: string;
     employeeId?: string;
-    icon?: any;
+    icon?: unknown;
   };
   onOpenSearch: () => void;
+  onOpenAiAssistant?: () => void;
   onOpenHelpDrawer?: () => void;
   onToggleMobileMenu?: () => void;
   onLogout?: () => void;
 }
 
-export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout }: Props) {
-  const { status, workSeconds, breakSeconds, breakType, formatHMS, remainingWorkSeconds, creditedWorkSeconds, punchIn, startBreak, resumeWork, punchOut, confirmPunchOutAnyway, markPunchOutPending } = useWorkClock();
+function getRoleHomeHref(role: string): string {
+  switch (role) {
+    case "OWNER":
+      return "/owner";
+    case "SALES":
+      return "/sales";
+    case "SUB_ADMIN":
+    case "EMPLOYEE":
+      return "/employee";
+    default:
+      return "/";
+  }
+}
+
+export function Header({
+  currentUser,
+  onOpenSearch,
+  onOpenAiAssistant,
+  onToggleMobileMenu,
+  onLogout,
+}: Props) {
+  const {
+    status,
+    workSeconds,
+    breakSeconds,
+    breakType,
+    formatHMS,
+    remainingWorkSeconds,
+    creditedWorkSeconds,
+    punchIn,
+    startBreak,
+    resumeWork,
+    punchOut,
+    confirmPunchOutAnyway,
+    markPunchOutPending,
+  } = useWorkClock();
   const { showToast } = useToast();
 
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
@@ -33,35 +81,55 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
   const [isPunchOutConfirmOpen, setIsPunchOutConfirmOpen] = useState(false);
   const [punchOutReason, setPunchOutReason] = useState("");
   const [isPunchingIn, setIsPunchingIn] = useState(false);
-  const isPunchingInRef = React.useRef(false);
+  const [isSubmittingEarlyOut, setIsSubmittingEarlyOut] = useState(false);
+  const isPunchingInRef = useRef(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
 
-  // Track active breaks for owner notifications
-  const knownBreakStarts = React.useRef<Set<string>>(new Set());
-  const knownBreakEnds = React.useRef<Set<string>>(new Set());
-  const initialFetchDone = React.useRef(false);
+  const knownBreakStarts = useRef<Set<string>>(new Set());
+  const knownBreakEnds = useRef<Set<string>>(new Set());
+  const initialFetchDone = useRef(false);
 
-  React.useEffect(() => {
+  // Close profile menu on outside click or Escape
+  useEffect(() => {
+    if (!isProfileMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setIsProfileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsProfileMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isProfileMenuOpen]);
+
+  // Poll active breaks for admin visibility every 30s (pauses when tab is hidden)
+  useEffect(() => {
     if (currentUser.role !== "OWNER" && currentUser.role !== "SUB_ADMIN") return;
     const checkBreaks = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
-        const res = await fetch("/crmtesting/api/attendance/breaks/today");
+        const res = await fetch(apiUrl("/api/attendance/breaks/today"));
+        if (!res.ok) return;
         const json = await res.json();
-        if (json.success && json.data) {
+        if (json.success && Array.isArray(json.data)) {
           json.data.forEach((b: any) => {
             const name = b.employee?.user?.name || "An employee";
-            
-            // Notification for break start
             if (initialFetchDone.current && !knownBreakStarts.current.has(b.id)) {
-              showToast(`☕ ${name} just took a ${b.statusType || "break"}`, "info");
+              showToast(`${name} started a ${b.statusType || "break"}.`, "info");
             }
             knownBreakStarts.current.add(b.id);
 
-            // Notification for break end
             if (b.endedAt && initialFetchDone.current && !knownBreakEnds.current.has(b.id)) {
               const start = new Date(b.startedAt).getTime();
               const end = new Date(b.endedAt).getTime();
-              const mins = Math.round((end - start) / 60000);
-              showToast(`▶️ ${name} has resumed working (Break was ${mins} min)`, "success");
+              const mins = Math.max(0, Math.round((end - start) / 60000));
+              showToast(`${name} resumed work (break: ${mins} min).`, "success");
             }
             if (b.endedAt) {
               knownBreakEnds.current.add(b.id);
@@ -69,46 +137,53 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
           });
           initialFetchDone.current = true;
         }
-      } catch (e) {}
+      } catch {
+        // ignore transient network errors
+      }
     };
-    // Initial fetch to populate known breaks without notifying
+
     checkBreaks();
-    const interval = setInterval(checkBreaks, 10000); // Check every 10 seconds to be more responsive
+    const interval = setInterval(checkBreaks, 30_000);
     return () => clearInterval(interval);
   }, [currentUser.role, showToast]);
 
   const handlePunchInClick = async () => {
     if (isPunchingInRef.current) return;
+
+    if (
+      typeof navigator !== "undefined" &&
+      /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    ) {
+      showToast("Punch In requires a desktop or laptop computer.", "error");
+      return;
+    }
+
     isPunchingInRef.current = true;
     setIsPunchingIn(true);
     try {
-      const res = await fetch("/crmtesting/api/attendance/punch-in", {
+      const res = await fetch(apiUrl("/api/attendance/punch-in"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ employeeId: currentUser.employeeId }),
       });
 
-      let data: any = null;
-      const contentType = res.headers.get("content-type");
-      if (contentType && contentType.includes("application/json")) {
-        data = await res.json();
-      } else {
-        const rawText = await res.text();
-        console.error("Header Punch In non-JSON response:", res.status, rawText);
-        data = { error: `Server error (${res.status}): ${res.statusText || rawText.substring(0, 100)}` };
-      }
-      
+      const contentType = res.headers.get("content-type") || "";
+      const data = contentType.includes("application/json")
+        ? await res.json()
+        : { error: `Server error (${res.status})` };
+
       if (!res.ok || !data?.success) {
         showToast(data?.error || `Failed to punch in (Status: ${res.status})`, "error");
-        setIsPunchingIn(false);
         return;
       }
-      
+
       punchIn();
-      showToast("✓ Punched In successfully!", "success");
-    } catch (e: any) {
-      console.error("Header Punch in error:", e);
-      showToast(e?.message ? `Punch In error: ${e.message}` : "Network error while punching in.", "error");
+      showToast("Punched in successfully.", "success");
+    } catch (e: unknown) {
+      showToast(
+        e instanceof Error ? `Punch In error: ${e.message}` : "Network error while punching in.",
+        "error"
+      );
     } finally {
       isPunchingInRef.current = false;
       setIsPunchingIn(false);
@@ -119,9 +194,10 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
     const res = punchOut();
     if (res.requiresConfirmation) {
       setIsPunchOutConfirmOpen(true);
-      setIsBreakSheetOpen(false); // close break sheet if open
+      setIsBreakSheetOpen(false);
     } else {
-      confirmPunchOutAnyway();
+      setIsBreakSheetOpen(false);
+      await confirmPunchOutAnyway();
     }
   };
 
@@ -131,138 +207,173 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
       showToast("Please provide a reason for leaving early.", "error");
       return;
     }
-    
+    if (isSubmittingEarlyOut) return;
+
+    setIsSubmittingEarlyOut(true);
     try {
-      const response = await fetch("/crmtesting/api/attendance/punch-out-request", {
+      const response = await fetch(apiUrl("/api/attendance/punch-out-request"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ employeeId: currentUser.employeeId, reason: punchOutReason }),
+        body: JSON.stringify({ employeeId: currentUser.employeeId, reason: punchOutReason.trim() }),
       });
-      const data = await response.json();
-      
-      if (data.success) {
+      const data = await response.json().catch(() => ({}));
+
+      if (response.ok && data.success) {
         markPunchOutPending();
+        setPunchOutReason("");
         setIsPunchOutConfirmOpen(false);
-        showToast("Punch out request submitted for admin approval.", "info");
+        showToast("Early punch-out request submitted for admin approval.", "info");
       } else {
         showToast(data.error || "Failed to submit request", "error");
       }
-    } catch (e) {
+    } catch {
       showToast("Error submitting request", "error");
+    } finally {
+      setIsSubmittingEarlyOut(false);
     }
   };
 
+  const userInitial = (currentUser.name || "U").trim().charAt(0).toUpperCase() || "U";
+  const homeHref = getRoleHomeHref(currentUser.role);
+
   return (
-    <header className="sticky top-0 z-40 bg-white/90 dark:bg-[#090F1D]/95 backdrop-blur-2xl border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 py-2.5 flex items-center justify-between shadow-xs dark:shadow-2xl transition-all shrink-0 h-16 w-full">
-      {/* Left Brand Logo & Context */}
-      <div className="flex items-center gap-3 shrink-0">
-        {/* Mobile Menu Toggle Button */}
+    <header className="sticky top-0 z-40 h-14 bg-white dark:bg-[#111113] border-b border-zinc-200 dark:border-zinc-800 px-4 sm:px-5 flex items-center justify-between shrink-0 w-full">
+      {/* Left Brand Logo & Mobile Menu */}
+      <div className="flex items-center gap-2.5 shrink-0">
         {onToggleMobileMenu && (
           <button
+            type="button"
             onClick={onToggleMobileMenu}
-            className="md:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 touch-target"
+            aria-label="Toggle Menu"
+            className="md:hidden h-8 w-8 inline-flex items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-800 transition-colors"
             title="Toggle Menu"
           >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-            </svg>
+            <Menu className="w-4 h-4" />
           </button>
         )}
 
-        <Link href="/owner" className="flex items-center gap-3 select-none group">
-          <img src="/crmtesting/ess-logo.png" alt="ESS Logo" className="w-8 h-8 sm:w-9 sm:h-9 object-contain group-hover:scale-105 transition-all" />
-          <span className="font-extrabold text-base sm:text-lg tracking-wider text-slate-900 dark:text-slate-100 uppercase font-sans flex items-center gap-1.5">
-            <span className="md:hidden">ESS</span>
-            <span className="hidden md:inline font-bold">ESS <span className="bg-gradient-to-r from-indigo-600 to-cyan-500 dark:from-indigo-400 dark:to-cyan-400 bg-clip-text text-transparent">OS</span></span>
+        <Link href={homeHref} className="flex items-center gap-2.5 select-none">
+          <img
+            src={`${BASE_PATH}/ess-logo.png`}
+            alt="ESS Logo"
+            className="w-7 h-7 object-contain"
+          />
+          <span className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 flex items-center gap-1">
+            <span>ESS</span>
+            <span className="hidden md:inline text-zinc-400 dark:text-zinc-500 font-normal">
+              OS
+            </span>
           </span>
         </Link>
       </div>
 
-      {/* Center Search Shortcut (Desktop only - flexible container so it never overlaps controls) */}
+      {/* Center Search Trigger */}
       <button
+        type="button"
         onClick={onOpenSearch}
-        className="hidden lg:flex items-center justify-between max-w-xs xl:max-w-sm w-full mx-4 px-4 py-2 rounded-xl bg-slate-100/80 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800/80 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:border-indigo-500/40 text-xs transition-all shadow-xs dark:shadow-lg group shrink"
+        className="hidden lg:flex items-center justify-between max-w-xs xl:max-w-sm w-full mx-4 h-8 px-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:border-zinc-300 dark:hover:border-zinc-700 text-xs transition-colors shrink"
       >
-        <div className="flex items-center gap-2.5 truncate">
-          <Search className="w-4 h-4 text-slate-400 group-hover:text-indigo-500 dark:group-hover:text-indigo-400 transition-colors shrink-0" />
-          <span className="font-sans truncate">Search Leads, Projects, Employees...</span>
+        <div className="flex items-center gap-2 truncate">
+          <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <span className="truncate">Search leads, clients, projects...</span>
         </div>
-        <kbd className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shrink-0 ml-2">
+        <kbd className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 shrink-0 ml-2">
           ⌘K
         </kbd>
       </button>
 
-      {/* Right Controls & Live Work Session Stopwatch (Always shrink-0, never overlapped) */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto">
-        {/* Work Clock Controls Bar */}
-        {currentUser.role !== "OWNER" && (
-        <div className="flex items-center gap-2 shrink-0">
-          {status === "WORKING" && (
-            <div className="flex items-center gap-1.5 shrink-0">
+      {/* Right Controls & Work Clock */}
+      <div className="flex items-center gap-2 shrink-0 ml-auto">
+        {currentUser.role !== "OWNER" && currentUser.role !== "CLIENT" && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {status === "WORKING" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsBreakSheetOpen(true)}
+                  className="h-8 flex items-center gap-2 px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/15 transition-colors shrink-0"
+                  title="Break & Session Controls"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  <span className="font-mono tabular-nums text-xs">{formatHMS(workSeconds)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePunchOutClick}
+                  className="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium text-xs flex items-center gap-1.5 transition-colors shrink-0"
+                  title="Punch Out for Today"
+                >
+                  <Power className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Punch Out</span>
+                </button>
+              </>
+            )}
+
+            {status === "ON_BREAK" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsBreakSheetOpen(true)}
+                  className="h-8 flex items-center gap-2 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-xs font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-100/70 dark:hover:bg-amber-500/15 transition-colors shrink-0"
+                  title="Break Controls"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                  <span className="font-mono tabular-nums text-xs">{formatHMS(breakSeconds)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void resumeWork();
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium text-xs flex items-center gap-1.5 transition-colors shrink-0"
+                  title="Resume Work Session"
+                >
+                  <Play className="w-3 h-3 fill-current shrink-0" />
+                  <span className="hidden sm:inline">Resume</span>
+                </button>
+              </>
+            )}
+
+            {status === "NOT_PUNCHED_IN" && (
               <button
-                onClick={() => setIsBreakSheetOpen(true)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs font-bold text-emerald-700 dark:text-emerald-400 shadow-sm dark:shadow-lg dark:shadow-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 active:scale-95 transition-all touch-target shrink-0"
-                title="Click for Break & Session Controls"
+                type="button"
+                onClick={handlePunchInClick}
+                disabled={isPunchingIn}
+                className={`h-8 px-3 rounded-lg text-white font-medium text-xs flex items-center gap-1.5 transition-colors shrink-0 ${
+                  isPunchingIn
+                    ? "bg-emerald-400 cursor-not-allowed"
+                    : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
+                title="Punch In to Work Clock"
               >
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping shrink-0" />
-                <span className="font-mono text-xs">{formatHMS(workSeconds)}</span>
+                <Play className="w-3 h-3 fill-current shrink-0" />
+                <span>{isPunchingIn ? "Punching In..." : "Punch In"}</span>
               </button>
+            )}
 
-              <button
-                onClick={handlePunchOutClick}
-                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-1 shadow-md shadow-rose-600/20 active:scale-95 transition-all touch-target shrink-0"
-                title="Punch Out for Today"
-              >
-                <Power className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Punch Out</span>
-              </button>
-            </div>
-          )}
-
-          {status === "ON_BREAK" && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                onClick={() => setIsBreakSheetOpen(true)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-violet-50 dark:bg-violet-500/10 border border-violet-200 dark:border-violet-500/30 text-xs font-bold text-violet-700 dark:text-violet-400 shadow-sm dark:shadow-lg dark:shadow-violet-500/10 hover:bg-violet-100 dark:hover:bg-violet-500/20 active:scale-95 transition-all touch-target shrink-0"
-                title="Click for Break Controls"
-              >
-                <span className="w-2 h-2 rounded-full bg-violet-500 animate-pulse shrink-0" />
-                <span className="font-mono text-xs">{formatHMS(breakSeconds)}</span>
-              </button>
-
-              <button
-                onClick={resumeWork}
-                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1 shadow-md shadow-indigo-600/20 active:scale-95 transition-all touch-target shrink-0"
-                title="Resume Work Session"
-              >
-                <Play className="w-3.5 h-3.5 fill-white shrink-0" />
-                <span className="hidden sm:inline">Resume</span>
-              </button>
-            </div>
-          )}
-
-          {status === "NOT_PUNCHED_IN" && (
-            <button
-              onClick={handlePunchInClick}
-              disabled={isPunchingIn}
-              className={`px-4 py-1.5 rounded-xl text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition-all touch-target shrink-0 ${isPunchingIn ? 'bg-emerald-400 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-500'}`}
-              title="Punch In to Work Clock"
-            >
-              <Play className="w-3.5 h-3.5 fill-white shrink-0" />
-              <span>{isPunchingIn ? "Punching In..." : "Punch In"}</span>
-            </button>
-          )}
-
-          {status === "DAY_COMPLETE" && (
-            <div className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 font-extrabold text-xs flex items-center gap-1.5 border border-slate-200 dark:border-slate-700/80 cursor-not-allowed shrink-0 select-none">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-              <span>Shift Complete</span>
-            </div>
-          )}
-        </div>
+            {status === "DAY_COMPLETE" && (
+              <div className="h-8 px-2.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 font-medium text-xs flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 select-none shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                <span>Shift Complete</span>
+              </div>
+            )}
+          </div>
         )}
 
-        {/* Global Notifications Bell (for both Employee and Owner/Admin) */}
+        {onOpenAiAssistant && (
+          <button
+            type="button"
+            onClick={onOpenAiAssistant}
+            className="h-8 px-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
+            title="Open CRM & Attendance Assistant"
+          >
+            <Bot className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+            <span className="hidden sm:inline">Assistant</span>
+          </button>
+        )}
+
         <NotificationDropdown />
 
         <div className="hidden md:block shrink-0">
@@ -270,43 +381,50 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
         </div>
 
         {/* User Profile Menu */}
-        <div className="relative shrink-0">
+        <div className="relative shrink-0" ref={profileMenuRef}>
           <button
+            type="button"
             onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}
-            className="flex items-center gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-900/60 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800/80 transition-all active:scale-95 touch-target"
+            aria-label="User Profile Menu"
+            className="h-8 flex items-center gap-1.5 pl-1 pr-2 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 transition-colors"
           >
-            <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white font-bold text-xs flex items-center justify-center shadow-xs">
-              {currentUser.name[0]}
+            <div className="w-6 h-6 rounded-md bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-medium text-[11px] flex items-center justify-center">
+              {userInitial}
             </div>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
           </button>
 
           {isProfileMenuOpen && (
-            <div className="absolute right-0 mt-2 w-60 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl dark:shadow-2xl p-2 z-50 text-xs space-y-1">
-              <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 space-y-0.5">
-                <div className="font-bold text-slate-900 dark:text-slate-100">{currentUser.name}</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">{currentUser.email}</div>
-                <div className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 pt-0.5 flex items-center gap-1">
-                  <ShieldCheck className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
-                  {currentUser.role === "SUB_ADMIN" ? "SUB-ADMIN" : currentUser.role} ROLE
+            <div className="absolute right-0 mt-1.5 w-60 bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-elevated p-1.5 z-50 text-xs space-y-1">
+              <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800 space-y-0.5">
+                <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                  {currentUser.name}
+                </div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                  {currentUser.email}
+                </div>
+                <div className="text-[11px] font-medium text-blue-600 dark:text-blue-400 pt-0.5 flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3" />
+                  {currentUser.designation || currentUser.role}
                 </div>
               </div>
 
-              <div className="p-2.5 border-b border-slate-100 dark:border-slate-800 md:hidden flex items-center justify-between">
-                <span className="text-slate-700 dark:text-slate-300 font-medium">Appearance</span>
+              <div className="px-3 py-2 border-b border-zinc-100 dark:border-zinc-800 md:hidden flex items-center justify-between">
+                <span className="text-zinc-600 dark:text-zinc-300 font-medium">Theme</span>
                 <ThemeToggle />
               </div>
 
               {onLogout && (
                 <button
+                  type="button"
                   onClick={() => {
                     setIsProfileMenuOpen(false);
                     onLogout();
                   }}
-                  className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-2 transition-all"
+                  className="w-full text-left px-3 py-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/10 text-red-600 dark:text-red-400 font-medium flex items-center gap-2 transition-colors"
                 >
-                  <LogOut className="w-4 h-4" />
-                  <span>Logout Session</span>
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
                 </button>
               )}
             </div>
@@ -314,47 +432,47 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
         </div>
       </div>
 
-      {/* Break & Punch Out Bottom Sheet */}
+      {/* Break & Punch Out Sheet */}
       <BottomSheet
         isOpen={isBreakSheetOpen}
         onClose={() => setIsBreakSheetOpen(false)}
-        title="Live Work Session Controls"
-        subtitle={`Current Status: ${status === 'WORKING' ? 'Working (Stopwatch Active)' : 'On Break'}`}
+        title="Work Session Controls"
+        subtitle={`Current status: ${status === "WORKING" ? "Working" : "On Break"}`}
       >
         <div className="space-y-4 text-xs">
           {status === "WORKING" ? (
-            <div className="grid grid-cols-2 gap-2 text-center">
-              <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/20 space-y-1">
-                <div className="text-[11px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider flex items-center justify-center gap-1">
+            <div className="grid grid-cols-2 gap-3 text-center">
+              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1">
+                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 flex items-center justify-center gap-1">
                   <Hourglass className="w-3.5 h-3.5" />
                   Time Left
                 </div>
-                <div className="text-2xl sm:text-3xl font-black font-mono text-slate-900 dark:text-slate-100">
+                <div className="text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
                   {formatHMS(remainingWorkSeconds)}
                 </div>
-                <div className="text-[10px] text-slate-500 font-medium">to complete 8h day</div>
+                <div className="text-[11px] text-zinc-500">to complete 8h shift</div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/20 space-y-1">
-                <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider flex items-center justify-center gap-1">
+              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1">
+                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 flex items-center justify-center gap-1">
                   <Clock className="w-3.5 h-3.5" />
-                  Total Worked
+                  Worked Today
                 </div>
-                <div className="text-2xl sm:text-3xl font-black font-mono text-slate-900 dark:text-slate-100">
+                <div className="text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
                   {formatHMS(creditedWorkSeconds)}
                 </div>
-                <div className="text-[10px] text-slate-500 font-medium">active session</div>
+                <div className="text-[11px] text-zinc-500">active session</div>
               </div>
             </div>
           ) : (
-            <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-center space-y-1">
-              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                {`Break Duration (${breakType})`}
+            <div className="p-5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-center space-y-1">
+              <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                Break Duration ({breakType})
               </div>
-              <div className="text-4xl font-extrabold font-mono text-slate-900 dark:text-slate-100">
+              <div className="text-3xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
                 {formatHMS(breakSeconds)}
               </div>
-              <div className="text-[11px] font-mono text-slate-500 pt-1">
+              <div className="text-[11px] font-mono tabular-nums text-zinc-500 pt-1">
                 Shift Remaining: {formatHMS(remainingWorkSeconds)}
               </div>
             </div>
@@ -362,40 +480,45 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
 
           {status === "WORKING" ? (
             <div className="space-y-3">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block">Take a Break:</span>
+              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300 block">
+                Start a break
+              </span>
               <div className="grid grid-cols-2 gap-2">
                 {["Lunch", "Tea", "Client Call", "Meeting"].map((type) => (
                   <button
+                    type="button"
                     key={type}
                     onClick={() => {
-                      startBreak(type);
+                      void startBreak(type);
                       setIsBreakSheetOpen(false);
                     }}
-                    className="p-3 rounded-xl bg-violet-50 dark:bg-violet-500/10 hover:bg-violet-100 dark:hover:bg-violet-500/20 text-violet-900 dark:text-violet-300 font-semibold text-xs border border-violet-200 dark:border-violet-500/20 flex items-center justify-center gap-2 transition-all"
+                    className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 font-medium text-xs border border-zinc-200 dark:border-zinc-800 flex items-center justify-center gap-2 transition-colors"
                   >
-                    <Coffee className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+                    <Coffee className="w-3.5 h-3.5 text-zinc-500" />
                     <span>{type}</span>
                   </button>
                 ))}
               </div>
 
               <button
+                type="button"
                 onClick={handlePunchOutClick}
-                className="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-all mt-2"
+                className="w-full h-9 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium text-xs flex items-center justify-center gap-2 transition-colors mt-2"
               >
-                <Power className="w-4 h-4" />
+                <Power className="w-3.5 h-3.5" />
                 <span>Punch Out for Today</span>
               </button>
             </div>
           ) : (
             <button
+              type="button"
               onClick={() => {
-                resumeWork();
+                void resumeWork();
                 setIsBreakSheetOpen(false);
               }}
-              className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-all"
+              className="w-full h-9 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium text-xs flex items-center justify-center gap-2 transition-colors"
             >
-              <Play className="w-4 h-4 fill-white" />
+              <Play className="w-3.5 h-3.5 fill-current" />
               <span>Resume Work Session</span>
             </button>
           )}
@@ -407,11 +530,11 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
         isOpen={isPunchOutConfirmOpen}
         onClose={() => setIsPunchOutConfirmOpen(false)}
         title="Early Punch Out Request"
-        subtitle="You are leaving before completing 8 hours. Please provide a reason for admin approval."
+        subtitle="Leaving before 8 hours requires admin approval."
       >
         <form onSubmit={handleConfirmPunchOutAnyway} className="space-y-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
               Reason for leaving early
             </label>
             <input
@@ -420,15 +543,16 @@ export function Header({ currentUser, onOpenSearch, onToggleMobileMenu, onLogout
               value={punchOutReason}
               onChange={(e) => setPunchOutReason(e.target.value)}
               placeholder="e.g. Doctor's appointment, family emergency"
-              className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+              className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
             />
           </div>
           <button
             type="submit"
-            className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs"
+            disabled={isSubmittingEarlyOut}
+            className="w-full h-9 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-medium text-xs flex items-center justify-center gap-1.5 transition-colors"
           >
-            <Power className="w-4 h-4" />
-            <span>Submit Punch Out Request</span>
+            <Power className="w-3.5 h-3.5" />
+            <span>{isSubmittingEarlyOut ? "Submitting..." : "Submit Punch Out Request"}</span>
           </button>
         </form>
       </BottomSheet>

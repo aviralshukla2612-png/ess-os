@@ -1,27 +1,59 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useSession } from "next-auth/react";
+import Link from "next/link";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { BottomSheet } from "@/components/ui/BottomSheet";
+import { useWorkClock } from "@/lib/workClockContext";
+import { useToast } from "@/components/ui/Toast";
+import { apiUrl } from "@/lib/config";
 import {
-  Play,
-  Pause,
   CheckCircle2,
-  AlertTriangle,
   FileText,
-
-  Clock,
-  FolderKanban,
   Send,
   Plus,
-  Sparkles,
+  RefreshCw,
+  FolderKanban,
+  Clock,
 } from "lucide-react";
+
+interface DeskTask {
+  id: string;
+  projectId: string;
+  projectName: string;
+  projectCode: string;
+  title: string;
+  description: string;
+  status: string;
+  priority: string;
+  isMostImportant: boolean;
+  deadline: string | null;
+}
+
+interface DeskProject {
+  id: string;
+  name: string;
+  projectNumber: string;
+  status: string;
+  roleInProject: string;
+}
+
+interface DeskNote {
+  id: string;
+  projectId: string;
+  projectName: string;
+  text: string;
+  createdAt: string;
+}
 
 export default function EmployeeDeskPage() {
   const { data: session } = useSession();
-  const userName = session?.user?.name ? session.user.name.split(" ")[0] : "Employee";
-  
+  const { showToast } = useToast();
+  const { status: clockStatus, workSeconds, breakSeconds, formatHMS, punchInTime } = useWorkClock();
+
+  const userName = session?.user?.name ? session.user.name.split(" ")[0] : "Team Member";
+
   const getGreeting = () => {
     const hour = new Date().getHours();
     if (hour < 12) return "Good morning";
@@ -29,196 +61,363 @@ export default function EmployeeDeskPage() {
     return "Good evening";
   };
 
-  const [tasks, setTasks] = useState<any[]>([]);
-
-  const [notes, setNotes] = useState<any[]>([]);
-
-
+  const [tasks, setTasks] = useState<DeskTask[]>([]);
+  const [projects, setProjects] = useState<DeskProject[]>([]);
+  const [notes, setNotes] = useState<DeskNote[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const [isNoteSheetOpen, setIsNoteSheetOpen] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState("");
   const [newNoteText, setNewNoteText] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
+  const fetchDesk = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await fetch(apiUrl("/api/employee/desk"));
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to load desk workspace");
+      }
+      setTasks(json.data.tasks || []);
+      setProjects(json.data.projects || []);
+      setNotes(json.data.notes || []);
+      if (json.data.projects?.length > 0 && !selectedProjectId) {
+        setSelectedProjectId(json.data.projects[0].id);
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to load workspace");
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedProjectId]);
 
-  const handleAddNote = (e: React.FormEvent) => {
+  useEffect(() => {
+    fetchDesk();
+  }, [fetchDesk]);
+
+  const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newNoteText.trim()) return;
-    const now = new Date();
-    setNotes([
-      {
-        id: Date.now().toString(),
-        text: newNoteText,
-        time: now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      },
-      ...notes,
-    ]);
-    setNewNoteText("");
-    setIsNoteSheetOpen(false);
+    if (!newNoteText.trim() || !selectedProjectId || savingNote) return;
+
+    setSavingNote(true);
+    try {
+      const res = await fetch(apiUrl("/api/employee/desk"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: selectedProjectId,
+          content: newNoteText.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to save note");
+      }
+      setNotes((prev) => [json.data, ...prev]);
+      setNewNoteText("");
+      setIsNoteSheetOpen(false);
+      showToast("Work note saved to project log.", "success");
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Failed to save note", "error");
+    } finally {
+      setSavingNote(false);
+    }
   };
 
-
-
-  const toggleTaskStatus = (id: string, newStatus: string) => {
-    setTasks(
-      tasks.map((t) => (t.id === id ? { ...t, status: newStatus } : t))
-    );
+  const toggleTaskStatus = async (task: DeskTask, newStatus: string) => {
+    setUpdatingTaskId(task.id);
+    try {
+      const res = await fetch(apiUrl(`/api/projects/${task.projectId}/tasks/${task.id}`), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: newStatus }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to update task");
+      }
+      setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: newStatus } : t)));
+      showToast(`Task marked ${newStatus}.`, "success");
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Could not update task", "error");
+    } finally {
+      setUpdatingTaskId(null);
+    }
   };
+
+  const activeProject = projects[0] || null;
+  const activeTask = tasks.find((t) => t.status === "IN_PROGRESS") || tasks.find((t) => t.status !== "DONE") || null;
 
   return (
     <div className="space-y-6 pb-12">
-      {/* Mobile-Optimized Executive Page Header */}
       <PageHeader
         title={`${getGreeting()}, ${userName}`}
-        description="Here is your personal work stack across assigned ESS projects today."
+        description="Your live work session, assigned project tasks, and persistent work log."
         badge={session?.user?.role || "EMPLOYEE"}
         actions={
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setIsNoteSheetOpen(true)}
-              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-xs flex items-center gap-1.5 touch-target"
-            >
-              <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <span>+ Add Note</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={projects.length === 0}
+            onClick={() => setIsNoteSheetOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 font-semibold text-xs hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-50 transition-colors shadow-xs flex items-center gap-1.5 touch-target"
+          >
+            <Plus className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>Add Work Note</span>
+          </button>
         }
       />
 
-      {/* Section 1: Active Work Status Card */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-indigo-600 text-white shadow-lg space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Live Work Clock Status Card */}
+      <div className="p-4 sm:p-5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-            <span className="text-xs font-bold uppercase tracking-wider text-indigo-100">CURRENT WORK SESSION</span>
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                clockStatus === "WORKING"
+                  ? "bg-emerald-400"
+                  : clockStatus === "ON_BREAK"
+                  ? "bg-amber-400"
+                  : "bg-zinc-300"
+              }`}
+            />
+            <span className="text-xs font-bold uppercase tracking-wider text-blue-100">
+              {clockStatus === "WORKING"
+                ? "ACTIVE WORK SESSION"
+                : clockStatus === "ON_BREAK"
+                ? "ON BREAK"
+                : clockStatus === "DAY_COMPLETE"
+                ? "SHIFT COMPLETE"
+                : "NOT PUNCHED IN"}
+            </span>
           </div>
-          <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-indigo-500/60 border border-indigo-400/40">
-            02:14:37 Live
+          <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-blue-500/60 border border-blue-400/40 flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5" />
+            <span>
+              {clockStatus === "ON_BREAK"
+                ? `Break ${formatHMS(breakSeconds)}`
+                : `${formatHMS(workSeconds)} Worked`}
+            </span>
           </span>
         </div>
 
         <div>
-          <h2 className="text-lg sm:text-xl font-bold tracking-tight">ABC E-Commerce Storefront</h2>
-          <p className="text-xs text-indigo-100 mt-0.5">Currently working on: Payment Gateway & Webhook Signature Integration</p>
+          <h2 className="text-lg sm:text-xl font-bold tracking-tight">
+            {activeProject ? activeProject.name : "ESS Operations Workspace"}
+          </h2>
+          <p className="text-xs text-blue-100 mt-0.5">
+            {activeTask
+              ? `Active focus: ${activeTask.title}`
+              : punchInTime
+              ? `Punched in at ${punchInTime}`
+              : "Use the Punch In button in the header to begin tracking today's shift."}
+          </p>
         </div>
 
         <div className="pt-2 flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setIsNoteSheetOpen(true)}
-            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-xs transition-colors flex items-center gap-1.5"
+          {projects.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setIsNoteSheetOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors flex items-center gap-1.5"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Quick Log Note</span>
+            </button>
+          )}
+          <Link
+            href="/projects"
+            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors flex items-center gap-1.5"
           >
-            <FileText className="w-3.5 h-3.5" />
-            <span>Quick Log Note</span>
-          </button>
+            <FolderKanban className="w-3.5 h-3.5" />
+            <span>Assigned Projects ({projects.length})</span>
+          </Link>
         </div>
       </div>
 
-      {/* Section 2: Today Task Stack */}
+      {error && (
+        <div className="p-4 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-3 text-xs">
+          <span className="text-rose-700 dark:text-rose-300 font-semibold">{error}</span>
+          <button
+            type="button"
+            onClick={fetchDesk}
+            className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold flex items-center gap-1"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
+      {/* Assigned Tasks Stack */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-          <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">My Today Task Stack</h2>
-          <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+        <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-2">
+          <h2 className="text-base sm:text-lg font-bold text-zinc-900 dark:text-zinc-100">
+            My Assigned Task Stack
+          </h2>
+          <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700">
             {tasks.length} TASKS
           </span>
         </div>
 
-        <div className="space-y-3">
-          {tasks.map((task) => (
-            <div
-              key={task.id}
-              className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono">
-                      {task.project}
-                    </span>
-                    {task.status === "IN_PROGRESS" && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-mono">
-                        IN PROGRESS
+        {loading ? (
+          <div className="space-y-3">
+            {[1, 2].map((n) => (
+              <div key={n} className="h-20 rounded-lg bg-zinc-100 dark:bg-zinc-800/50 animate-pulse" />
+            ))}
+          </div>
+        ) : tasks.length === 0 ? (
+          <div className="p-8 rounded-lg bg-white dark:bg-zinc-900 border border-dashed border-zinc-300 dark:border-zinc-800 text-center text-xs text-zinc-500">
+            No tasks assigned to your account right now. Check your assigned projects for upcoming sprints.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {tasks.map((task) => (
+              <div
+                key={task.id}
+                className="p-4 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs space-y-2"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/projects/${task.projectId}`}
+                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-mono hover:underline"
+                      >
+                        {task.projectName}
+                      </Link>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-mono">
+                        {task.status.replace(/_/g, " ")}
                       </span>
+                      {task.deadline && (
+                        <span className="text-[10px] font-mono text-zinc-400">
+                          Due {new Date(task.deadline).toLocaleDateString("en-IN")}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      {task.title}
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {task.status !== "DONE" ? (
+                      <button
+                        type="button"
+                        disabled={updatingTaskId === task.id}
+                        onClick={() => toggleTaskStatus(task, "DONE")}
+                        className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 disabled:opacity-50 transition-colors touch-target"
+                        title="Mark Complete"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={updatingTaskId === task.id}
+                        onClick={() => toggleTaskStatus(task, "IN_PROGRESS")}
+                        className="text-xs font-bold text-emerald-600 hover:underline px-2 py-1"
+                      >
+                        Done (Reopen)
+                      </button>
                     )}
                   </div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{task.title}</h3>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  {task.status !== "DONE" ? (
-                    <button
-                      onClick={() => toggleTaskStatus(task.id, "DONE")}
-                      className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-colors touch-target"
-                      title="Mark Complete"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                    </button>
-                  ) : (
-                    <span className="text-xs font-bold text-emerald-600">✓ Done</span>
-                  )}
                 </div>
               </div>
-
-              {task.blockedReason && (
-                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/80 text-xs text-rose-800 dark:text-rose-300 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-                  <span>{task.blockedReason}</span>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Section 3: Work Log Notes */}
-      <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+      {/* Work Log Notes */}
+      <div className="space-y-3 pt-4 border-t border-zinc-200 dark:border-zinc-800">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Work Log Notes</h2>
-          <button
-            onClick={() => setIsNoteSheetOpen(true)}
-            className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
-          >
-            + Add Note
-          </button>
+          <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Work Log Notes</h2>
+          {projects.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setIsNoteSheetOpen(true)}
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              + Add Note
+            </button>
+          )}
         </div>
 
-        <div className="space-y-2">
-          {notes.map((note) => (
-            <div
-              key={note.id}
-              className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs space-y-1"
-            >
-              <div className="text-slate-800 dark:text-slate-200 leading-relaxed">{note.text}</div>
-              <div className="text-[10px] font-mono text-slate-400">{note.time}</div>
-            </div>
-          ))}
-        </div>
+        {notes.length === 0 ? (
+          <div className="p-6 rounded-xl bg-white dark:bg-zinc-900 border border-dashed border-zinc-200 dark:border-zinc-800 text-xs text-zinc-500 text-center">
+            No work log notes recorded yet.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {notes.map((note) => (
+              <div
+                key={note.id}
+                className="p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400">
+                    {note.projectName}
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-400">
+                    {new Date(note.createdAt).toLocaleString("en-IN")}
+                  </span>
+                </div>
+                <div className="text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-line">
+                  {note.text}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Bottom Sheet: Add Note */}
+      {/* Add Note Bottom Sheet */}
       <BottomSheet
         isOpen={isNoteSheetOpen}
         onClose={() => setIsNoteSheetOpen(false)}
         title="Add Quick Work Note"
-        subtitle="Saved to your project work history log."
+        subtitle="Persisted directly to your assigned project log."
       >
-        <form onSubmit={handleAddNote} className="space-y-4">
+        <form onSubmit={handleAddNote} className="space-y-4 text-xs">
+          <div>
+            <label className="font-semibold text-zinc-700 dark:text-zinc-300 block mb-1.5">
+              Project
+            </label>
+            <select
+              required
+              value={selectedProjectId}
+              onChange={(e) => setSelectedProjectId(e.target.value)}
+              className="w-full p-3 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl outline-none focus:border-blue-500"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
           <textarea
             required
             rows={4}
             value={newNoteText}
             onChange={(e) => setNewNoteText(e.target.value)}
-            placeholder="Type your work log, test findings, or update..."
-            className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+            placeholder="Type your work log, test findings, or progress note..."
+            className="w-full p-3 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
           />
           <button
             type="submit"
-            className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs touch-target"
+            disabled={savingNote}
+            className="w-full py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs touch-target"
           >
             <Send className="w-4 h-4" />
-            <span>Save Work Note</span>
+            <span>{savingNote ? "Saving..." : "Save Work Note"}</span>
           </button>
         </form>
       </BottomSheet>
-
-
     </div>
   );
 }

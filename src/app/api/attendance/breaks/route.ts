@@ -2,132 +2,124 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
 import { notifyAdmins, formatToIST } from "@/lib/notifications";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { ALLOWED_BREAK_TYPES } from "@/lib/attendance/types";
+import { z } from "zod";
+
+const breakActionSchema = z.object({
+  action: z.enum(["START", "END"]),
+  statusType: z.string().trim().max(40).optional(),
+  notes: z.string().trim().max(300).optional(),
+});
 
 export async function POST(req: Request) {
   const authRes = await requireAuth();
   if (authRes instanceof NextResponse) return authRes;
 
-  if (!authRes.employeeId) {
-    return NextResponse.json({ success: false, error: "Forbidden: No employee profile linked" }, { status: 403 });
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
   }
 
   try {
-    const body = await req.json();
-    const { action, statusType, notes } = body;
-    const employeeId = authRes.employeeId;
-
-    if (!action) {
-      return NextResponse.json({ success: false, error: "Missing action parameter" }, { status: 400 });
+    const rawBody = await req.json().catch(() => null);
+    const parsed = breakActionSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid break action" },
+        { status: 400 }
+      );
     }
 
-    // Look up real employee UUID with user details
     const employee = await prisma.employee.findFirst({
-      where: {
-        OR: [
-          { id: employeeId },
-          { employeeIdCode: employeeId }
-        ]
-      },
-      include: {
-        user: true,
-      }
+      where: authRes.employeeId ? { id: authRes.employeeId } : { userId: authRes.id },
+      select: { id: true, user: { select: { name: true } } },
     });
-    
+
     if (!employee) {
-      return NextResponse.json({ success: false, error: "Employee profile not found" }, { status: 404 });
+      return NextResponse.json({ success: false, error: "Employee profile not found" }, { status: 403 });
     }
 
-    const empName = employee.user?.name || "An employee";
-    const timeFormatted = formatToIST();
+    const { startOfDay, endOfDay, dateKey } = getISTDayRange();
+    const activeShift = await prisma.attendance.findFirst({
+      where: {
+        employeeId: employee.id,
+        punchOut: null,
+        OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }],
+      },
+      select: { id: true },
+    });
+
+    if (!activeShift) {
+      return NextResponse.json(
+        { success: false, error: "No active open shift today. Please punch in first." },
+        { status: 400 }
+      );
+    }
+
+    const { action, statusType, notes } = parsed.data;
+    const now = new Date();
+    const empName = employee.user?.name || authRes.name;
 
     if (action === "START") {
-      // End any previously open events just in case
-      await prisma.employeeStatusEvent.updateMany({
-        where: { employeeId: employee.id, endedAt: null },
-        data: { endedAt: new Date() }
-      });
+      const normalizedType = statusType && (ALLOWED_BREAK_TYPES as readonly string[]).includes(statusType)
+        ? statusType
+        : "BREAK";
 
-      // Start new break event
-      const event = await prisma.employeeStatusEvent.create({
-        data: {
-          employeeId: employee.id,
-          statusType: statusType || "BREAK",
-          notes: notes || null,
-        }
-      });
+      const breakEvent = await prisma.$transaction(async (tx) => {
+        await tx.employeeStatusEvent.updateMany({
+          where: { employeeId: employee.id, endedAt: null },
+          data: { endedAt: now },
+        });
 
-      // Notify admins
-      const breakLabel = (statusType || "break").replace(/_/g, " ").toLowerCase();
-      notifyAdmins({
-        title: `☕ Break Started: ${empName}`,
-        message: `${empName} started a ${breakLabel}${notes ? ` ("${notes}")` : ""} at ${timeFormatted}.`,
-        linkUrl: "/attendance",
-        type: "BREAK_START",
-        metadata: {
-          employeeId: employee.id,
-          employeeName: empName,
-          statusType: statusType || "BREAK",
-          time: timeFormatted,
-        },
-      }).catch((err) => console.error("Admin notification error on break start:", err));
-
-      return NextResponse.json({ success: true, data: event });
-
-    } else if (action === "END") {
-      // Close ALL open events to clean up any duplicates
-      const openEventsCount = await prisma.employeeStatusEvent.count({
-        where: { employeeId: employee.id, endedAt: null }
-      });
-
-      let responsePayload;
-      if (openEventsCount > 0) {
-        const [updated, newWorkEvent] = await prisma.$transaction([
-          prisma.employeeStatusEvent.updateMany({
-            where: { employeeId: employee.id, endedAt: null },
-            data: { endedAt: new Date() }
-          }),
-          prisma.employeeStatusEvent.create({
-            data: {
-              employeeId: employee.id,
-              statusType: "WORKING",
-              startedAt: new Date(),
-              notes: "Resumed work after break"
-            }
-          })
-        ]);
-        responsePayload = { success: true, data: updated, newEvent: newWorkEvent };
-      } else {
-        const newWorkEvent = await prisma.employeeStatusEvent.create({
+        return tx.employeeStatusEvent.create({
           data: {
             employeeId: employee.id,
-            statusType: "WORKING",
-            startedAt: new Date(),
-            notes: "Resumed work after break"
-          }
+            statusType: normalizedType,
+            startedAt: now,
+            notes: notes || "Break started",
+          },
         });
-        responsePayload = { success: true, newEvent: newWorkEvent };
-      }
+      });
 
-      // Notify admins
       notifyAdmins({
-        title: `▶️ Work Resumed: ${empName}`,
-        message: `${empName} finished their break and resumed work at ${timeFormatted}.`,
+        title: `Break Started: ${empName}`,
+        message: `${empName} started ${normalizedType} at ${formatToIST(now)}.${notes ? ` (${notes})` : ""}`,
         linkUrl: "/attendance",
-        type: "BREAK_END",
-        metadata: {
-          employeeId: employee.id,
-          employeeName: empName,
-          time: timeFormatted,
-        },
-      }).catch((err) => console.error("Admin notification error on break end:", err));
+        type: "BREAK_STARTED",
+        metadata: { employeeId: employee.id, statusType: normalizedType },
+      }).catch(() => {});
 
-      return NextResponse.json(responsePayload);
-    } else {
-      return NextResponse.json({ success: false, error: "Invalid action" }, { status: 400 });
+      return NextResponse.json({ success: true, data: breakEvent });
     }
 
+    // END break -> resume WORKING atomically
+    const resumeEvent = await prisma.$transaction(async (tx) => {
+      await tx.employeeStatusEvent.updateMany({
+        where: { employeeId: employee.id, endedAt: null },
+        data: { endedAt: now },
+      });
+
+      return tx.employeeStatusEvent.create({
+        data: {
+          employeeId: employee.id,
+          statusType: "WORKING",
+          startedAt: now,
+          notes: notes || "Resumed work after break",
+        },
+      });
+    });
+
+    notifyAdmins({
+      title: `Work Resumed: ${empName}`,
+      message: `${empName} resumed work at ${formatToIST(now)}.`,
+      linkUrl: "/attendance",
+      type: "BREAK_ENDED",
+      metadata: { employeeId: employee.id },
+    }).catch(() => {});
+
+    return NextResponse.json({ success: true, data: resumeEvent });
   } catch (error) {
-    console.error("Break Event API Error:", error);
-    return NextResponse.json({ success: false, error: "Failed to process break event" }, { status: 500 });
+    console.error("POST /api/attendance/breaks error:", error);
+    return NextResponse.json({ success: false, error: "Failed to update break status" }, { status: 500 });
   }
 }

@@ -1,18 +1,41 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import crypto from "crypto";
 
 const prisma = new PrismaClient();
 
+function getTodayIstDateKey(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 async function main() {
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_PROD_SEED !== "true") {
+    throw new Error(
+      "REFUSING TO RUN DESTRUCTIVE SEED IN PRODUCTION. Set ALLOW_PROD_SEED=true explicitly if you truly intend to reset production data."
+    );
+  }
+
   console.log("🌱 Seeding ESS OS database with realistic company data...");
 
-  // Clean existing records for fresh seed
+  // Clean existing records for fresh dev/test seed
   await prisma.activityEvent.deleteMany();
   await prisma.notification.deleteMany();
   await prisma.clientUpdate.deleteMany();
   await prisma.clientPortalToken.deleteMany();
+  await prisma.quote.deleteMany();
   await prisma.invoice.deleteMany();
   await prisma.paymentMilestone.deleteMany();
+  await prisma.clientNote.deleteMany();
+  await prisma.clientWebsite.deleteMany();
+  await prisma.employeeKyc.deleteMany();
+  await prisma.leaveRequest.deleteMany();
+  await prisma.companyHoliday.deleteMany();
+  await prisma.systemSetting.deleteMany();
 
   await prisma.workSession.deleteMany();
   await prisma.employeeStatusEvent.deleteMany();
@@ -63,7 +86,8 @@ async function main() {
     create: { code: "CLIENT", name: "Client Portal User", description: "External safe portal access" },
   });
 
-  const defaultPasswordHash = await bcrypt.hash("password123", 10);
+  const seedPassword = process.env.SEED_DEFAULT_PASSWORD || "EssDemo@2026!";
+  const defaultPasswordHash = await bcrypt.hash(seedPassword, 12);
 
   // 2. Users
   const ownerUser = await prisma.user.upsert({
@@ -603,6 +627,7 @@ async function main() {
   await prisma.attendance.create({
     data: {
       employeeId: empDev.id,
+      dateKey: getTodayIstDateKey(),
       punchIn: new Date(Date.now() - 3600000 * 5), // Punched in 5 hours ago
       status: "PRESENT",
       totalMinutes: 300,
@@ -690,12 +715,13 @@ async function main() {
     },
   });
 
-  // 16. Client Portal Token
+  // 16. Client Portal Token (CSPRNG or test override)
+  const portalTokenValue = process.env.SEED_PORTAL_TOKEN || crypto.randomBytes(24).toString("hex");
   await prisma.clientPortalToken.create({
     data: {
       clientId: clientABC.id,
       projectId: projectABC.id,
-      token: "token-abc-123",
+      token: portalTokenValue,
       expiresAt: new Date(Date.now() + 86400000 * 30), // 30 days
       isActive: true,
     },
@@ -712,7 +738,48 @@ async function main() {
     },
   });
 
-  console.log("✅ Database seeded successfully!");
+  // 18. Seed Quote, Client Note & System Settings
+  await prisma.quote.create({
+    data: {
+      quoteNumber: "QT-2026-001",
+      title: "Apex SaaS Multi-Tenant Platform Proposal",
+      leadId: lead2.id,
+      clientId: clientABC.id,
+      clientName: "Apex SaaS Solutions",
+      itemsJson: JSON.stringify([
+        { description: "Multi-Tenant Core Architecture & Auth", quantity: 1, unitPrice: 350000 },
+        { description: "Inventory & Billing Analytics Module", quantity: 1, unitPrice: 250000 },
+      ]),
+      subtotal: 600000,
+      taxRate: 18,
+      taxAmount: 108000,
+      grandTotal: 708000,
+      status: "SENT",
+      validUntil: new Date(Date.now() + 86400000 * 21),
+      notes: "Includes 60 days post-launch SLA support.",
+      createdById: salesUser.id,
+    },
+  });
+
+  await prisma.clientNote.create({
+    data: {
+      clientId: clientABC.id,
+      authorId: ownerUser.id,
+      content: "Kickoff alignment completed. Client prefers Friday evening milestone demos.",
+    },
+  });
+
+  await prisma.systemSetting.createMany({
+    data: [
+      { key: "companyName", value: "Emperor Smart Solutions (ESS)" },
+      { key: "workStartTime", value: "10:00" },
+      { key: "workEndTime", value: "19:00" },
+      { key: "graceMinutes", value: "15" },
+      { key: "defaultCurrency", value: "INR" },
+    ],
+  });
+
+  console.log("✅ Database seeded successfully! Portal token:", portalTokenValue);
 }
 
 main()

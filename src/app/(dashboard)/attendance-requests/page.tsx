@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { CheckCircle, Clock, Power, ShieldAlert, XCircle } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
+import { apiUrl } from "@/lib/config";
 
 export default function AttendanceRequestsPage() {
   const { showToast } = useToast();
@@ -19,7 +20,7 @@ export default function AttendanceRequestsPage() {
   const fetchPendingPunchOuts = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch("/crmtesting/api/attendance/pending-punch-outs");
+      const res = await fetch(apiUrl("/api/attendance/pending-punch-outs"));
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setPendingPunchOuts(json.data.filter((req: any) => req.punchOutRequestStatus === "PENDING"));
@@ -34,12 +35,12 @@ export default function AttendanceRequestsPage() {
   };
 
   const handleApproveReject = async (attendanceId: string, action: "APPROVE" | "REJECT") => {
-    setProcessingIds(prev => new Set(prev).add(attendanceId));
+    setProcessingIds((prev) => new Set(prev).add(attendanceId));
     try {
-      const res = await fetch("/crmtesting/api/attendance/admin/approve-punch-out", {
+      const res = await fetch(apiUrl("/api/attendance/admin/approve-punch-out"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ attendanceId, action, adminId: "EMP-001" }), // Mock admin id
+        body: JSON.stringify({ attendanceId, action }),
       });
       const json = await res.json();
       if (json.success) {
@@ -50,6 +51,12 @@ export default function AttendanceRequestsPage() {
       }
     } catch (e) {
       showToast("Error processing request", "error");
+    } finally {
+      setProcessingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(attendanceId);
+        return next;
+      });
     }
   };
 
@@ -62,17 +69,17 @@ export default function AttendanceRequestsPage() {
         icon={<Power className="w-7 h-7 text-orange-600 dark:text-orange-400" />}
       />
 
-      <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-8 shadow-xl dark:shadow-2xl space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4">
+      <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 md:p-8 space-y-6">
+        <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-orange-50 dark:bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-500/20">
               <Clock className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-2">
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 tracking-tight flex items-center gap-2">
                 Pending Approvals
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Employees requesting to end shift before 8 hours.</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Employees requesting to end shift before 8 hours.</p>
             </div>
           </div>
           <span className="text-xs font-mono font-bold px-3.5 py-1 rounded-full bg-orange-50 dark:bg-orange-500/10 text-orange-700 dark:text-orange-400 border border-orange-200 dark:border-orange-500/20">
@@ -81,40 +88,40 @@ export default function AttendanceRequestsPage() {
         </div>
 
         {isLoading ? (
-          <div className="text-center py-10 text-slate-500 text-sm font-semibold">Loading requests...</div>
+          <div className="text-center py-10 text-zinc-500 text-sm font-semibold">Loading requests...</div>
         ) : pendingPunchOuts.length === 0 ? (
           <div className="text-center py-12 flex flex-col items-center justify-center space-y-3">
-             <div className="w-16 h-16 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
-               <ShieldAlert className="w-8 h-8 text-slate-400 dark:text-slate-500" />
+             <div className="w-16 h-16 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center">
+               <ShieldAlert className="w-8 h-8 text-zinc-400 dark:text-zinc-500" />
              </div>
-             <div className="text-slate-500 dark:text-slate-400 font-semibold text-sm">No pending punch out requests at this time.</div>
+             <div className="text-zinc-500 dark:text-zinc-400 font-semibold text-sm">No pending punch out requests at this time.</div>
           </div>
         ) : (
           <div className="space-y-3">
             {pendingPunchOuts.map((p) => (
               <div
                 key={p.id}
-                className="p-5 rounded-2xl bg-slate-50/80 dark:bg-slate-950/40 border border-slate-200/80 dark:border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs dark:shadow-lg"
+                className="p-5 rounded-lg bg-zinc-50/80 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs"
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2.5">
                     <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider font-mono bg-orange-50 dark:bg-orange-500/10 text-orange-700 dark:text-orange-400 border border-orange-200 dark:border-orange-500/20">
                       URGENT
                     </span>
-                    <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">Early Punch Out: {p.employee?.user?.name || "Employee"}</h3>
+                    <h3 className="font-bold text-sm text-zinc-900 dark:text-zinc-100">Early Punch Out: {p.employee?.user?.name || "Employee"}</h3>
                   </div>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed font-sans">
+                  <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed font-sans">
                     <strong>Reason:</strong> {p.punchOutReason}
                   </p>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 pt-0.5">
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center gap-2 pt-0.5">
                     <span>Requested: {new Date(p.punchOutRequestedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
                   {processingIds.has(p.id) ? (
-                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
-                      <CheckCircle className="w-4 h-4 text-emerald-500 dark:text-emerald-400" /> Issue Addressed
+                    <span className="text-xs font-bold text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5 px-3 py-2 bg-zinc-100 dark:bg-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-700">
+                      <CheckCircle className="w-4 h-4 text-emerald-500 dark:text-emerald-400" /> Processing...
                     </span>
                   ) : (
                     <>
@@ -140,34 +147,34 @@ export default function AttendanceRequestsPage() {
       </div>
 
       {/* Resolved Requests Section */}
-      <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-8 shadow-xl dark:shadow-2xl space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4">
+      <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 md:p-8 space-y-6">
+        <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+            <div className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700">
               <CheckCircle className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 tracking-tight flex items-center gap-2">
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 tracking-tight flex items-center gap-2">
                 Resolved Requests
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Past early punch-out requests you have addressed.</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Past early punch-out requests you have addressed.</p>
             </div>
           </div>
-          <span className="text-xs font-mono font-bold px-3.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+          <span className="text-xs font-mono font-bold px-3.5 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700">
             {resolvedPunchOuts.length} RESOLVED
           </span>
         </div>
 
         {resolvedPunchOuts.length === 0 ? (
           <div className="text-center py-12 flex flex-col items-center justify-center space-y-3">
-             <div className="text-slate-500 dark:text-slate-400 font-semibold text-sm">No resolved requests yet.</div>
+             <div className="text-zinc-500 dark:text-zinc-400 font-semibold text-sm">No resolved requests yet.</div>
           </div>
         ) : (
           <div className="space-y-3">
             {resolvedPunchOuts.map((p) => (
               <div
                 key={p.id}
-                className="p-5 rounded-2xl bg-slate-50/80 dark:bg-slate-950/40 border border-slate-200/80 dark:border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs dark:shadow-lg opacity-80"
+                className="p-5 rounded-lg bg-zinc-50/80 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs opacity-80"
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2.5">
@@ -178,12 +185,12 @@ export default function AttendanceRequestsPage() {
                     }`}>
                       {p.punchOutRequestStatus}
                     </span>
-                    <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">{p.employee?.user?.name || "Employee"}</h3>
+                    <h3 className="font-bold text-sm text-zinc-900 dark:text-zinc-100">{p.employee?.user?.name || "Employee"}</h3>
                   </div>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed font-sans">
+                  <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed font-sans">
                     <strong>Reason:</strong> {p.punchOutReason}
                   </p>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono flex items-center gap-2 pt-0.5">
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center gap-2 pt-0.5">
                     <span>Requested: {new Date(p.punchOutRequestedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                   </div>
                 </div>

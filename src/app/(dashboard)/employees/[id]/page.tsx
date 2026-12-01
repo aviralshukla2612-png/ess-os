@@ -2,9 +2,11 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import { useToast } from "@/components/ui/Toast";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { apiUrl } from "@/lib/config";
 import {
   ArrowLeft,
   UserCheck,
@@ -17,7 +19,6 @@ import {
   Mail,
   Phone,
   Building,
-  Sparkles,
   BarChart3,
   Calendar,
   Coffee,
@@ -30,7 +31,9 @@ import {
   Percent,
 } from "lucide-react";
 
-export default function EmployeeDetailPage({ params }: { params: { id: string } }) {
+export default function EmployeeDetailPage() {
+  const params = useParams<{ id: string }>();
+  const employeeParamId = params?.id || "";
   const { showToast } = useToast();
   const [employee, setEmployee] = useState<any>(null);
   const [assignedProjs, setAssignedProjs] = useState<any[]>([]);
@@ -47,6 +50,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
   const [isSalarySimInitialized, setIsSalarySimInitialized] = useState<boolean>(false);
 
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDesignation, setEditDesignation] = useState("");
   const [editDepartment, setEditDepartment] = useState("");
@@ -54,13 +58,14 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
   const [confirmStatus, setConfirmStatus] = useState(false);
 
   React.useEffect(() => {
+    if (!employeeParamId) return;
     fetchEmployee();
     fetchHolidays();
-  }, []);
+  }, [employeeParamId]);
 
   const fetchHolidays = async () => {
     try {
-      const res = await fetch("/crmtesting/api/holidays");
+      const res = await fetch(apiUrl("/api/holidays"));
       const json = await res.json();
       if (json.success && json.data) {
         setCompanyHolidays(json.data);
@@ -73,7 +78,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
   const fetchEmployee = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`/crmtesting/api/employees/${params.id}`);
+      const res = await fetch(apiUrl(`/api/employees/${employeeParamId}`));
       const json = await res.json();
       if (json.success && json.data) {
         const e = json.data;
@@ -86,29 +91,56 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
         const isPunchedIn = todayAtt.some((a: any) => a.punchIn && !a.punchOut);
         const isShiftCompleted = todayAtt.some((a: any) => a.punchIn && a.punchOut);
 
+        const todayTotalMins = todayAtt.reduce((sum: number, a: any) => {
+          if (typeof a.totalMinutes === "number" && a.totalMinutes > 0) return sum + a.totalMinutes;
+          if (a.punchIn) {
+            const end = a.punchOut ? new Date(a.punchOut).getTime() : Date.now();
+            return sum + Math.max(0, Math.floor((end - new Date(a.punchIn).getTime()) / 60000));
+          }
+          return sum;
+        }, 0);
+
+        const realProjects = (e.memberships || [])
+          .filter((m: any) => m.project)
+          .map((m: any) => ({
+            id: m.project.id,
+            code: m.project.projectNumber || m.project.id,
+            name: m.project.name,
+            clientName: m.project.client?.companyName || "Client Account",
+            progress: m.project.progressPercentage ?? 0,
+            role: m.roleInProject || "Member",
+            status: m.project.status || "IN_PROGRESS",
+          }));
+
         setEmployee({
           ...e,
           employeeId: e.employeeIdCode,
-          name: e.user.name,
-          email: e.user.email,
-          role: e.user.activeRole,
-          designation: e.user.designation,
-          department: e.user.department,
-          phone: "+91 98980 000" + (e.employeeIdCode?.length > 3 ? e.employeeIdCode.slice(-2) : "01"),
+          name: e.user?.name || "Employee",
+          email: e.user?.email || "",
+          role: e.user?.activeRole || "EMPLOYEE",
+          designation: e.user?.designation || "Team Member",
+          department: e.user?.department || "General",
           punchedIn: isPunchedIn,
           shiftCompleted: isShiftCompleted,
-          punchInTime: todayAtt[0]?.punchIn ? new Date(todayAtt[0].punchIn).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "09:00 AM",
-          todayWorkSeconds: (todayAtt[0]?.totalMinutes || 0) * 60,
-          currentProject: e.workSessions?.[0]?.project?.name || "General Workspace",
+          punchInTime: todayAtt[0]?.punchIn ? new Date(todayAtt[0].punchIn).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—",
+          todayWorkMinutes: todayTotalMins,
+          currentProject: e.workSessions?.[0]?.project?.name || realProjects[0]?.name || "General Workspace",
           currentTask: e.workSessions?.[0]?.notes || "Focusing on active tasks",
-          assignedProjects: ["PRJ-2026-001"],
-          todayTimeline: e.workSessions?.map((w: any) => ({
-            id: w.id,
-            timeRange: "09:00 AM - 11:00 AM",
-            activity: w.notes || "Core development",
-            project: w.project?.name || "General",
-            duration: `${w.durationMinutes}m`,
-          })) || [],
+          todayTimeline: e.workSessions?.map((w: any) => {
+            const startLabel = w.startedAt
+              ? new Date(w.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+              : "--";
+            const endLabel = w.endedAt
+              ? new Date(w.endedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+              : "Active";
+            return {
+              id: w.id,
+              timeRange: `${startLabel} - ${endLabel}`,
+              activity: w.notes || "Core development",
+              project: w.project?.name || "General",
+              duration: `${w.durationMinutes || 0}m`,
+            };
+          }) || [],
           rawAttendances: e.attendances || [],
           rawStatusEvents: e.statusEvents || [],
           attendanceRecord: e.attendances?.map((a: any) => {
@@ -116,7 +148,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
             const dayBreaks = e.statusEvents?.filter((ev: any) => {
               return ev.statusType !== "WORKING" && new Date(ev.startedAt).toDateString() === dayStr;
             }) || [];
-            
+
             const breakMins = dayBreaks.reduce((acc: number, ev: any) => {
               const start = new Date(ev.startedAt).getTime();
               const isEventToday = new Date(ev.startedAt).toDateString() === new Date().toDateString();
@@ -129,7 +161,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
 
             return {
               date: new Date(a.date || a.punchIn).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-              punchIn: a.punchIn ? new Date(a.punchIn).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "09:00 AM",
+              punchIn: a.punchIn ? new Date(a.punchIn).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—",
               punchOut: a.punchOut ? new Date(a.punchOut).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "On-Going",
               status: a.status || "PRESENT",
               workHours: `${Math.floor((a.totalMinutes || 0) / 60)}h ${(a.totalMinutes || 0) % 60}m`,
@@ -139,14 +171,16 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
           isActive: e.user?.isActive !== false,
           empStatus: e.status,
         });
-        
+
         setEditName(e.user?.name || "");
         setEditDesignation(e.user?.designation || "");
         setEditDepartment(e.user?.department || "");
         setEditSalary(e.salaryMonthly || 0);
-
-        // Dummy project for now since we don't have an API to fetch projects assigned to employee yet
-        setAssignedProjs([]);
+        if (!isSalarySimInitialized) {
+          setSimBaseSalary(e.salaryMonthly || 0);
+          setIsSalarySimInitialized(true);
+        }
+        setAssignedProjs(realProjects);
       }
     } catch (error) {
       console.error(error);
@@ -159,15 +193,17 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
 
   const handleUpdateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingEdit) return;
     try {
-      const res = await fetch(`/crmtesting/api/employees/${params.id}`, {
+      setIsSavingEdit(true);
+      const res = await fetch(apiUrl(`/api/employees/${employeeParamId}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: editName,
           designation: editDesignation,
           department: editDepartment,
-          salaryMonthly: editSalary,
+          salaryMonthly: Math.max(0, Number(editSalary) || 0),
         }),
       });
       const json = await res.json();
@@ -180,6 +216,8 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
       }
     } catch (e) {
       showToast("Network error", "error");
+    } finally {
+      setIsSavingEdit(false);
     }
   };
 
@@ -187,7 +225,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
     try {
       const newIsActive = !employee.isActive;
       const newStatus = newIsActive ? "ACTIVE" : "INACTIVE";
-      const res = await fetch(`/crmtesting/api/employees/${params.id}`, {
+      const res = await fetch(apiUrl(`/api/employees/${employeeParamId}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -197,7 +235,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
       });
       const json = await res.json();
       if (json.success) {
-        showToast(`Employee ${newIsActive ? 'Activated' : 'Deactivated'} successfully`, "success");
+        showToast(`Employee ${newIsActive ? "Activated" : "Deactivated"} successfully`, "success");
         fetchEmployee();
       } else {
         showToast(json.error || "Failed to change status", "error");
@@ -207,7 +245,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
     }
   };
 
-  if (loading) return <div className="p-12 text-center text-slate-400 animate-pulse">Loading Employee Data...</div>;
+  if (loading) return <div className="p-12 text-center text-zinc-400">Loading Employee Data...</div>;
   if (!employee) return <div className="p-12 text-center text-rose-400">Employee Not Found or Access Denied</div>;
 
   const getAvailableMonths = () => {
@@ -356,7 +394,18 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
     const totalDeclaredHolidays = monthHolidays.length;
     const totalOffDaysCount = totalWeekendsCount + totalDeclaredHolidays;
     const totalWorkingDaysInMonth = Math.max(1, totalDaysInMonth - totalOffDaysCount);
-    const fullDayLeavesCount = Math.max(0, totalWorkingDaysInMonth - daysPresent);
+
+    // Only count elapsed working days up to today if inspecting the current month
+    const now = new Date();
+    const isCurrentMonth = year === now.getFullYear() && month === now.getMonth();
+    const elapsedLimitDay = isCurrentMonth ? now.getDate() : totalDaysInMonth;
+    const holidayDaySet = new Set(monthHolidays.map((h: any) => new Date(h.date).getDate()));
+    let elapsedWorkingDays = 0;
+    for (let d = 1; d <= elapsedLimitDay; d++) {
+      const dow = new Date(year, month, d).getDay();
+      if (dow !== 0 && !holidayDaySet.has(d)) elapsedWorkingDays++;
+    }
+    const fullDayLeavesCount = Math.max(0, elapsedWorkingDays - daysPresent);
 
     return {
       totalWorkHours,
@@ -477,36 +526,36 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
       <div className="flex items-center justify-between">
         <Link
           href="/employees"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Back to Team Directory</span>
         </Link>
-        <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+        <span className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-700">
           {employee.employeeId}
         </span>
       </div>
 
       {/* Employee Hero Profile Card */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+      <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-zinc-100 dark:border-zinc-800 pb-4">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white font-extrabold text-lg flex items-center justify-center shadow-xs">
-              {employee.name[0]}
+            <div className="w-12 h-12 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-lg flex items-center justify-center shadow-xs">
+              {(employee.name || "E").charAt(0).toUpperCase()}
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
                   {employee.role}
                 </span>
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
                   {employee.department}
                 </span>
               </div>
-              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-100 tracking-tight mt-0.5">
+              <h1 className="text-xl sm:text-2xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-tight mt-0.5">
                 {employee.name}
               </h1>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
+              <div className="text-xs text-zinc-500 dark:text-zinc-400">
                 {employee.designation} • {employee.email}
               </div>
             </div>
@@ -515,67 +564,71 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
           <div className="flex items-center gap-2 shrink-0">
             {employee.punchedIn ? (
               <span className="px-3.5 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center gap-1.5 shadow-xs">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 <span>● Working · Punched In at {employee.punchInTime}</span>
               </span>
             ) : employee.shiftCompleted ? (
-              <span className="px-3 py-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold shadow-xs">
+              <span className="px-3 py-1.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold shadow-xs">
                 Shift Completed Today
               </span>
             ) : (
-              <span className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-xs font-bold">
+              <span className="px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 text-xs font-bold">
                 Not Punched In Today
               </span>
             )}
             <button
+              type="button"
               onClick={() => setIsEditOpen(true)}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all"
+              className="px-3 py-1.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-bold transition-all"
             >
               Edit
             </button>
-            <button
-              onClick={() => setConfirmStatus(true)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${employee.isActive ? 'bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-200'}`}
-            >
-              {employee.isActive ? 'Deactivate' : 'Activate'}
-            </button>
+            {employee.role !== "OWNER" && (
+              <button
+                type="button"
+                onClick={() => setConfirmStatus(true)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${employee.isActive ? "bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200" : "bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-200"}`}
+              >
+                {employee.isActive ? "Deactivate" : "Activate"}
+              </button>
+            )}
           </div>
         </div>
 
         {/* Current Active Focus Pill */}
-        <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/80 space-y-1 text-xs">
-          <div className="flex items-center justify-between font-bold text-indigo-900 dark:text-indigo-300">
+        <div className="p-4 rounded-xl bg-blue-50/60 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/80 space-y-1 text-xs">
+          <div className="flex items-center justify-between font-bold text-blue-900 dark:text-blue-300">
             <span>CURRENT FOCUS TASK</span>
-            <span className="font-mono text-[11px] text-indigo-700 dark:text-indigo-400">{employee.currentProject}</span>
+            <span className="font-mono text-[11px] text-blue-700 dark:text-blue-400">{employee.currentProject}</span>
           </div>
-          <p className="text-slate-800 dark:text-slate-200 font-medium leading-relaxed">
+          <p className="text-zinc-800 dark:text-zinc-200 font-medium leading-relaxed">
             "{employee.currentTask}"
           </p>
         </div>
       </div>
 
       {/* Monthly Performance Analytics Section */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+      <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 dark:border-zinc-800 pb-4">
           <div>
             <div className="flex items-center gap-2">
-              <BarChart3 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-100">
+              <BarChart3 className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-zinc-100">
                 Monthly Work & Attendance Analytics
               </h2>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
               Monthly working hours, total break durations, and average punch times
             </p>
           </div>
 
           {/* Month Selector Dropdown */}
           <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-slate-400" />
+            <Calendar className="w-4 h-4 text-zinc-400" />
             <select
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
-              className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold rounded-xl px-3 py-2 outline-none focus:border-indigo-500 transition-all cursor-pointer"
+              className="bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 text-xs font-bold rounded-xl px-3 py-2 outline-none focus:border-blue-500 transition-all cursor-pointer"
             >
               {getAvailableMonths().map((mKey) => {
                 const [year, month] = mKey.split("-");
@@ -600,7 +653,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
               <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">TOTAL WORK HOURS</span>
               <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <div className="text-2xl font-extrabold text-slate-900 dark:text-slate-100 font-mono">
+            <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
               {monthlyMetrics.totalWorkHours}
             </div>
             <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
@@ -614,7 +667,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
               <span className="text-xs font-bold text-amber-800 dark:text-amber-300">TOTAL BREAK TIME</span>
               <Coffee className="w-4 h-4 text-amber-600 dark:text-amber-400" />
             </div>
-            <div className="text-2xl font-extrabold text-slate-900 dark:text-slate-100 font-mono">
+            <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
               {monthlyMetrics.totalBreakHours}
             </div>
             <div className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
@@ -628,7 +681,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
               <span className="text-xs font-bold text-rose-800 dark:text-rose-300">HALF DAYS / EARLY OUTS</span>
               <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
             </div>
-            <div className="text-2xl font-extrabold text-slate-900 dark:text-slate-100 font-mono">
+            <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
               {monthlyMetrics.halfDaysCount} Half Day(s)
             </div>
             <div className="text-[11px] text-rose-700 dark:text-rose-400 font-medium">
@@ -642,7 +695,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
               <span className="text-xs font-bold text-sky-800 dark:text-sky-300">HOLIDAYS & DAYS OFF</span>
               <PartyPopper className="w-4 h-4 text-sky-600 dark:text-sky-400" />
             </div>
-            <div className="text-2xl font-extrabold text-slate-900 dark:text-slate-100 font-mono">
+            <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
               {monthlyMetrics.totalOffDaysCount} Days Off
             </div>
             <div className="text-[11px] text-sky-700 dark:text-sky-400 font-medium">
@@ -651,40 +704,40 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
           </div>
 
           {/* Card 5: Avg Punch-Out Time */}
-          <div className="p-4 rounded-xl bg-purple-50/50 dark:bg-purple-950/30 border border-purple-200/80 dark:border-purple-800/60 space-y-1.5">
+          <div className="p-4 rounded-xl bg-zinc-50/50 dark:bg-zinc-950/30 border border-zinc-200/80 dark:border-zinc-800/60 space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-purple-800 dark:text-purple-300">AVG PUNCH-OUT TIME</span>
-              <LogOut className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+              <span className="text-xs font-bold text-zinc-800 dark:text-zinc-300">AVG PUNCH-OUT TIME</span>
+              <LogOut className="w-4 h-4 text-zinc-600 dark:text-zinc-400" />
             </div>
-            <div className="text-2xl font-extrabold text-slate-900 dark:text-slate-100 font-mono">
+            <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
               {monthlyMetrics.avgPunchOut}
             </div>
-            <div className="text-[11px] text-purple-700 dark:text-purple-400 font-medium">
+            <div className="text-[11px] text-zinc-700 dark:text-zinc-400 font-medium">
               Across {monthlyMetrics.completedShifts} completed shift(s)
             </div>
           </div>
 
           {/* Card 6: Avg Punch-In Time */}
-          <div className="p-4 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 space-y-1.5">
+          <div className="p-4 rounded-xl bg-blue-50/50 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/60 space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-indigo-800 dark:text-indigo-300">AVG PUNCH-IN TIME</span>
-              <LogIn className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span className="text-xs font-bold text-blue-800 dark:text-blue-300">AVG PUNCH-IN TIME</span>
+              <LogIn className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             </div>
-            <div className="text-2xl font-extrabold text-slate-900 dark:text-slate-100 font-mono">
+            <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
               {monthlyMetrics.avgPunchIn}
             </div>
-            <div className="text-[11px] text-indigo-700 dark:text-indigo-400 font-medium">
+            <div className="text-[11px] text-blue-700 dark:text-blue-400 font-medium">
               {monthlyMetrics.daysPresent} Working Day(s) Present
             </div>
           </div>
         </div>
 
         {/* Monthly Attendance Calendar Grid */}
-        <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">
+        <div className="pt-5 border-t border-zinc-100 dark:border-zinc-800 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Calendar className="w-4.5 h-4.5 text-indigo-600 dark:text-indigo-400" />
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              <Calendar className="w-4.5 h-4.5 text-blue-600 dark:text-blue-400" />
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
                 Monthly Attendance Calendar Grid
               </h3>
             </div>
@@ -693,27 +746,27 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
             <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
               <div className="flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-xs" />
-                <span className="text-slate-600 dark:text-slate-300">Complete Hours</span>
+                <span className="text-zinc-600 dark:text-zinc-300">Complete Hours</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-xs" />
-                <span className="text-slate-600 dark:text-slate-300">Early Punch Out</span>
+                <span className="text-zinc-600 dark:text-zinc-300">Early Punch Out</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-400 dark:bg-slate-500 shadow-xs" />
-                <span className="text-slate-600 dark:text-slate-300">Weekend / Holiday</span>
+                <span className="w-2.5 h-2.5 rounded-full bg-zinc-400 dark:bg-zinc-500 shadow-xs" />
+                <span className="text-zinc-600 dark:text-zinc-300">Weekend / Holiday</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-xs animate-pulse" />
-                <span className="text-slate-600 dark:text-slate-300">Working Today</span>
+                <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-xs" />
+                <span className="text-zinc-600 dark:text-zinc-300">Working Today</span>
               </div>
             </div>
           </div>
 
           {/* Calendar Grid Container */}
-          <div className="bg-slate-50/70 dark:bg-slate-950/40 rounded-xl p-3 border border-slate-200/80 dark:border-slate-800 space-y-2">
+          <div className="bg-zinc-50/70 dark:bg-zinc-900 rounded-xl p-3 border border-zinc-200 dark:border-zinc-800 space-y-2">
             {/* Days of Week Header */}
-            <div className="grid grid-cols-7 gap-1 text-center font-mono text-[11px] font-bold text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 pb-2">
+            <div className="grid grid-cols-7 gap-1 text-center font-mono text-[11px] font-bold text-zinc-500 dark:text-zinc-400 border-b border-zinc-200 dark:border-zinc-800 pb-2">
               <span className="text-rose-500">SUN</span>
               <span>MON</span>
               <span>TUE</span>
@@ -744,7 +797,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
                   dotBg = "bg-slate-400 dark:bg-slate-600";
                 } else if (cell.statusType === "BLUE") {
                   cellBg = "bg-blue-500/10 dark:bg-blue-950/50 border-blue-500/40 text-blue-900 dark:text-blue-200 font-bold";
-                  dotBg = "bg-blue-500 animate-ping";
+                  dotBg = "bg-blue-500";
                 }
 
                 return (
@@ -756,12 +809,12 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
                       }
                     }}
                     className={`h-14 p-1.5 rounded-xl border flex flex-col justify-between transition-all cursor-pointer hover:scale-[1.02] shadow-2xs relative group ${cellBg} ${
-                      cell.isToday ? "ring-2 ring-indigo-500 ring-offset-1 dark:ring-offset-slate-900" : ""
+                      cell.isToday ? "ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-zinc-900" : ""
                     }`}
                     title={`${cell.dateStr}: ${cell.statusLabel} ${cell.workHoursText ? `(${cell.workHoursText})` : ""}`}
                   >
                     <div className="flex items-center justify-between w-full">
-                      <span className="font-mono text-xs font-extrabold">{cell.dayNumber}</span>
+                      <span className="font-mono text-xs font-semibold">{cell.dayNumber}</span>
                       {dotBg && <span className={`w-2 h-2 rounded-full ${dotBg} shrink-0`} />}
                     </div>
 
@@ -770,7 +823,7 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
                         {cell.workHoursText}
                       </div>
                     ) : cell.isWeekend ? (
-                      <div className="text-[9px] font-bold uppercase tracking-tighter text-slate-400 dark:text-slate-500 truncate">
+                      <div className="text-[9px] font-bold uppercase tracking-tighter text-zinc-400 dark:text-zinc-500 truncate">
                         Off
                       </div>
                     ) : null}
@@ -783,77 +836,84 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
       </div>
 
       {/* Live Unsaved Salary & Deduction Simulator */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+      <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 dark:border-zinc-800 pb-4">
           <div>
             <div className="flex items-center gap-2">
-              <Calculator className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-100">
+              <Calculator className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <h2 className="text-base sm:text-lg font-semibold text-zinc-900 dark:text-zinc-100">
                 Live Salary & Deduction Simulator
               </h2>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
               Simulate monthly payout based on leaves & half days. (Preview only — does not save to DB)
             </p>
           </div>
 
           <span className="text-[11px] font-mono font-bold px-3 py-1 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/80 shrink-0">
-            ℹ️ Unsaved Live Simulator
+            ℹUnsaved Live Simulator
           </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
           {/* Base Salary Input */}
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
-            <label className="text-slate-500 dark:text-slate-400 font-bold block">Base Monthly Salary (₹)</label>
+          <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 space-y-1">
+            <label className="text-zinc-500 dark:text-zinc-400 font-bold block">Base Monthly Salary (₹)</label>
             <input
               type="number"
-              value={simBaseSalary || (employee?.salaryMonthly || 0)}
-              onChange={(e) => setSimBaseSalary(Number(e.target.value))}
-              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono font-bold text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+              min={0}
+              value={simBaseSalary}
+              onChange={(e) => setSimBaseSalary(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-2 font-mono font-bold text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
             />
-            <div className="text-[10px] text-slate-400">Current Base Salary</div>
+            <div className="text-[10px] text-zinc-400">Current Base Salary</div>
           </div>
 
           {/* Working Days in Month Input */}
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
-            <label className="text-slate-500 dark:text-slate-400 font-bold block">Working Days in Month</label>
+          <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 space-y-1">
+            <label className="text-zinc-500 dark:text-zinc-400 font-bold block">Working Days in Month</label>
             <input
               type="number"
+              min={1}
+              max={31}
               value={simWorkingDays}
-              onChange={(e) => setSimWorkingDays(Number(e.target.value))}
-              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono font-bold text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+              onChange={(e) => setSimWorkingDays(Math.min(31, Math.max(1, Number(e.target.value) || 1)))}
+              className="w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-2 font-mono font-bold text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
             />
-            <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold font-mono">
-              Daily Rate: ₹{simWorkingDays > 0 ? Math.round((simBaseSalary || employee?.salaryMonthly || 0) / simWorkingDays) : 0}/day
+            <div className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold font-mono">
+              Daily Rate: ₹{Math.round(simBaseSalary / Math.max(1, simWorkingDays))}/day
             </div>
           </div>
 
           {/* Full Day Leaves Input */}
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
-            <label className="text-slate-500 dark:text-slate-400 font-bold block">Full Day Leaves Taken</label>
+          <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 space-y-1">
+            <label className="text-zinc-500 dark:text-zinc-400 font-bold block">Full Day Leaves Taken</label>
             <input
               type="number"
+              min={0}
+              max={31}
               value={simUnpaidLeaves}
-              onChange={(e) => setSimUnpaidLeaves(Number(e.target.value))}
-              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono font-bold text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+              onChange={(e) => setSimUnpaidLeaves(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-2 font-mono font-bold text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
             />
             <div className="text-[10px] text-rose-500 font-semibold font-mono">
-              Deduction: -₹{Math.round(simUnpaidLeaves * (simWorkingDays > 0 ? (simBaseSalary || employee?.salaryMonthly || 0) / simWorkingDays : 0))}
+              Deduction: -₹{Math.round(simUnpaidLeaves * (simBaseSalary / Math.max(1, simWorkingDays)))}
             </div>
           </div>
 
           {/* Half Days Input */}
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
-            <label className="text-slate-500 dark:text-slate-400 font-bold block">Half Days / Early Out</label>
+          <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 space-y-1">
+            <label className="text-zinc-500 dark:text-zinc-400 font-bold block">Half Days / Early Out</label>
             <input
               type="number"
+              min={0}
+              max={31}
               value={simHalfDays}
-              onChange={(e) => setSimHalfDays(Number(e.target.value))}
-              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 font-mono font-bold text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+              onChange={(e) => setSimHalfDays(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-2 font-mono font-bold text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
             />
             <div className="text-[10px] text-amber-500 font-semibold font-mono">
-              Deduction: -₹{Math.round(simHalfDays * (simWorkingDays > 0 ? ((simBaseSalary || employee?.salaryMonthly || 0) / simWorkingDays) / 2 : 0))}
+              Deduction: -₹{Math.round(simHalfDays * (simBaseSalary / Math.max(1, simWorkingDays) / 2))}
             </div>
           </div>
         </div>
@@ -862,22 +922,22 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
         <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 font-mono">
           <div className="space-y-1">
             <div className="text-xs text-emerald-800 dark:text-emerald-300 font-bold">CALCULATED PAYOUT SUMMARY</div>
-            <div className="text-xs text-slate-600 dark:text-slate-300">
-              Base: <span className="font-bold">₹{(simBaseSalary || employee?.salaryMonthly || 0).toLocaleString()}</span> • Total Deductions: <span className="font-bold text-rose-600 dark:text-rose-400">-₹{(Math.round(simUnpaidLeaves * (simWorkingDays > 0 ? (simBaseSalary || employee?.salaryMonthly || 0) / simWorkingDays : 0)) + Math.round(simHalfDays * (simWorkingDays > 0 ? ((simBaseSalary || employee?.salaryMonthly || 0) / simWorkingDays) / 2 : 0))).toLocaleString()}</span>
+            <div className="text-xs text-zinc-600 dark:text-zinc-300">
+              Base: <span className="font-bold">₹{simBaseSalary.toLocaleString("en-IN")}</span> • Total Deductions: <span className="font-bold text-rose-600 dark:text-rose-400">-₹{(Math.round(simUnpaidLeaves * (simBaseSalary / Math.max(1, simWorkingDays))) + Math.round(simHalfDays * (simBaseSalary / Math.max(1, simWorkingDays) / 2))).toLocaleString("en-IN")}</span>
             </div>
           </div>
 
           <div className="text-right shrink-0">
             <div className="text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-400 font-bold">Estimated Net Salary Payout</div>
-            <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
-              ₹{Math.max(0, (simBaseSalary || employee?.salaryMonthly || 0) - (Math.round(simUnpaidLeaves * (simWorkingDays > 0 ? (simBaseSalary || employee?.salaryMonthly || 0) / simWorkingDays : 0)) + Math.round(simHalfDays * (simWorkingDays > 0 ? ((simBaseSalary || employee?.salaryMonthly || 0) / simWorkingDays) / 2 : 0)))).toLocaleString()}
+            <div className="text-2xl font-semibold text-emerald-600 dark:text-emerald-400">
+              ₹{Math.max(0, simBaseSalary - (Math.round(simUnpaidLeaves * (simBaseSalary / Math.max(1, simWorkingDays))) + Math.round(simHalfDays * (simBaseSalary / Math.max(1, simWorkingDays) / 2)))).toLocaleString("en-IN")}
             </div>
           </div>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-1 overflow-x-auto">
+      <div className="flex items-center gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-1 overflow-x-auto">
         {[
           { id: "timeline", label: `Today Work History (${employee.todayTimeline.length})` },
           { id: "projects", label: `Assigned Projects (${assignedProjs.length})` },
@@ -888,8 +948,8 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
             onClick={() => setActiveTab(tab.id as any)}
             className={`px-3.5 py-2 rounded-xl font-bold text-xs whitespace-nowrap transition-all ${
               activeTab === tab.id
-                ? "bg-indigo-600 text-white shadow-xs"
-                : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-xs"
+                : "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
             }`}
           >
             {tab.label}
@@ -899,82 +959,97 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
 
       {/* Tab 1: Today Work History Timeline ("Who worked on what, when, and for how long?") */}
       {activeTab === "timeline" && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 shadow-xs space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">Granular Work Execution Log</h3>
-            <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-              TODAY'S TOTAL: 4h 15m
+            <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Granular Work Execution Log</h3>
+            <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
+              TODAY&apos;S TOTAL: {Math.floor((employee.todayWorkMinutes || 0) / 60)}h {(employee.todayWorkMinutes || 0) % 60}m
             </span>
           </div>
 
-          <div className="space-y-3 text-xs">
-            {employee.todayTimeline.map((item: any) => (
-              <div
-                key={item.id}
-                className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-              >
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400">{item.timeRange}</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
-                      {item.project}
-                    </span>
+          {employee.todayTimeline.length === 0 ? (
+            <div className="p-8 text-center text-xs text-zinc-400 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-xl">
+              No work session logs recorded yet.
+            </div>
+          ) : (
+            <div className="space-y-3 text-xs">
+              {employee.todayTimeline.map((item: any) => (
+                <div
+                  key={item.id}
+                  className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">{item.timeRange}</span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300">
+                        {item.project}
+                      </span>
+                    </div>
+                    <div className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">{item.activity}</div>
                   </div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100 text-sm">{item.activity}</div>
-                </div>
 
-                <div className="font-mono text-xs font-bold px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 shrink-0 text-center sm:text-right">
-                  ⏱️ {item.duration}
+                  <div className="font-mono text-xs font-bold px-2.5 py-1 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 shrink-0 text-center sm:text-right">
+                    {item.duration}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {/* Tab 2: Assigned Projects */}
       {activeTab === "projects" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {assignedProjs?.map((p: any) => (
-            <div
-              key={p.id}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-3 flex flex-col justify-between"
-            >
-              <div className="space-y-1">
-                <span className="text-[10px] font-mono font-bold text-slate-400">{p.id}</span>
-                <h4 className="font-bold text-base text-slate-900 dark:text-slate-100">{p.name}</h4>
-                <div className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold">🏢 {p.clientName}</div>
-              </div>
+        assignedProjs.length === 0 ? (
+          <div className="p-10 text-center text-xs text-zinc-400 bg-white dark:bg-zinc-900 rounded-lg border border-dashed border-zinc-200 dark:border-zinc-800">
+            No active project allocations for this employee.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {assignedProjs.map((p: any) => (
+              <div
+                key={p.id}
+                className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 shadow-xs space-y-3 flex flex-col justify-between"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono font-bold text-zinc-400">{p.code || p.id}</span>
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-300">{p.role}</span>
+                  </div>
+                  <h4 className="font-bold text-base text-zinc-900 dark:text-zinc-100">{p.name}</h4>
+                  <div className="text-xs text-blue-600 dark:text-blue-400 font-semibold">{p.clientName}</div>
+                </div>
 
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                <span className="text-slate-500">Progress: <strong className="text-slate-800 dark:text-slate-200 font-mono">{p.progress}%</strong></span>
-                <Link
-                  href={`/projects/${p.id}`}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs"
-                >
-                  Open Project Workspace
-                </Link>
+                <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between text-xs">
+                  <span className="text-zinc-500">Progress: <strong className="text-zinc-800 dark:text-zinc-200 font-mono">{p.progress}%</strong></span>
+                  <Link
+                    href={`/projects/${p.id}`}
+                    className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs"
+                  >
+                    Open Project Workspace
+                  </Link>
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )
       )}
 
       {/* Tab 3: Attendance Records */}
       {activeTab === "attendance" && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 shadow-xs space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">Attendance & Punch Log</h3>
-            <span className="text-xs font-mono font-bold text-slate-500">
+            <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">Attendance & Punch Log</h3>
+            <span className="text-xs font-mono font-bold text-zinc-500">
               Total Records: {employee.attendanceRecord.length}
             </span>
           </div>
           <div className="space-y-2 text-xs">
             {employee.attendanceRecord.map((rec: any, idx: number) => (
-              <div key={idx} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono">
+              <div key={idx} className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono">
                 <div>
-                  <span className="font-bold text-slate-900 dark:text-slate-100">{rec.date}</span>
-                  <span className="text-slate-400 ml-3">In: {rec.punchIn} • Out: {rec.punchOut}</span>
+                  <span className="font-bold text-zinc-900 dark:text-zinc-100">{rec.date}</span>
+                  <span className="text-zinc-400 ml-3">In: {rec.punchIn} • Out: {rec.punchOut}</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="text-emerald-600 dark:text-emerald-400 font-bold">Work: {rec.workHours}</span>
@@ -1000,49 +1075,50 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
       >
         <form onSubmit={handleUpdateEmployee} className="space-y-4 text-xs">
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Full Name</label>
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">Full Name</label>
             <input
               type="text"
               required
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
             />
           </div>
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Designation</label>
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">Designation</label>
             <input
               type="text"
               required
               value={editDesignation}
               onChange={(e) => setEditDesignation(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
             />
           </div>
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Department</label>
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">Department</label>
             <input
               type="text"
               required
               value={editDepartment}
               onChange={(e) => setEditDepartment(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
             />
           </div>
           <div>
-            <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">Monthly Salary</label>
+            <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">Monthly Salary</label>
             <input
               type="number"
               value={editSalary}
               onChange={(e) => setEditSalary(Number(e.target.value))}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all"
             />
           </div>
           <button
             type="submit"
-            className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all mt-2"
+            disabled={isSavingEdit}
+            className="w-full py-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs shadow-sm transition-all mt-2 disabled:opacity-50"
           >
-            Save Changes
+            {isSavingEdit ? "Saving Changes..." : "Save Changes"}
           </button>
         </form>
       </BottomSheet>
@@ -1068,32 +1144,32 @@ export default function EmployeeDetailPage({ params }: { params: { id: string } 
       >
         {selectedDayDetail && (
           <div className="space-y-4 text-xs font-mono">
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-semibold">Status</span>
+                <span className="text-zinc-500 font-semibold">Status</span>
                 <span className={`px-2.5 py-1 rounded text-xs font-bold ${
                   selectedDayDetail.statusType === "GREEN" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300" :
                   selectedDayDetail.statusType === "RED" ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 border border-rose-300" :
                   selectedDayDetail.statusType === "BLUE" ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300 border border-blue-300" :
-                  "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300"
+                  "bg-zinc-200 text-zinc-700 dark:bg-zinc-700 dark:text-zinc-300"
                 }`}>
                   {selectedDayDetail.statusLabel}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
-                <span className="text-slate-500 font-semibold">Punch In Time</span>
-                <span className="font-bold text-slate-900 dark:text-slate-100">{selectedDayDetail.inTimeText || "--"}</span>
+              <div className="flex items-center justify-between pt-2 border-t border-zinc-200 dark:border-zinc-700">
+                <span className="text-zinc-500 font-semibold">Punch In Time</span>
+                <span className="font-bold text-zinc-900 dark:text-zinc-100">{selectedDayDetail.inTimeText || "--"}</span>
               </div>
 
               <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-semibold">Punch Out Time</span>
-                <span className="font-bold text-slate-900 dark:text-slate-100">{selectedDayDetail.outTimeText || "--"}</span>
+                <span className="text-zinc-500 font-semibold">Punch Out Time</span>
+                <span className="font-bold text-zinc-900 dark:text-zinc-100">{selectedDayDetail.outTimeText || "--"}</span>
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
-                <span className="text-slate-500 font-semibold">Total Work Hours</span>
-                <span className="font-bold text-indigo-600 dark:text-indigo-400 text-sm">{selectedDayDetail.workHoursText || "0h 0m"}</span>
+              <div className="flex items-center justify-between pt-2 border-t border-zinc-200 dark:border-zinc-700">
+                <span className="text-zinc-500 font-semibold">Total Work Hours</span>
+                <span className="font-bold text-blue-600 dark:text-blue-400 text-sm">{selectedDayDetail.workHoursText || "0h 0m"}</span>
               </div>
             </div>
           </div>

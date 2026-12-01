@@ -1,155 +1,189 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAuth } from "@/lib/auth";
+import { requireRole } from "@/lib/auth";
 import { createAndSendNotification } from "@/lib/notifications";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { logActivityEvent } from "@/lib/events";
+import { z } from "zod";
 
-export async function POST(req: NextRequest) {
-  const authRes = await requireAuth();
+const massBreakSchema = z.object({
+  action: z.enum(["START_LUNCH", "RESUME_WORK"]),
+});
+
+export async function POST(req: Request) {
+  const authRes = await requireRole(["OWNER"], "attendance");
   if (authRes instanceof NextResponse) return authRes;
 
-  if (authRes.activeRole !== "OWNER") {
-    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
-  }
-
   try {
-    const body = await req.json();
-    const { action } = body;
+    const rawBody = await req.json().catch(() => null);
+    const parsed = massBreakSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json({ success: false, error: "Invalid mass-break action" }, { status: 400 });
+    }
+
+    const { action } = parsed.data;
+    const { startOfDay, endOfDay, dateKey } = getISTDayRange();
+    const now = new Date();
+
+    // Strictly scope to employees who have an ACTIVE OPEN shift today (IST)
+    const openShifts = await prisma.attendance.findMany({
+      where: {
+        punchOut: null,
+        OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }],
+        employee: { status: "ACTIVE", user: { isActive: true } },
+      },
+      select: {
+        employeeId: true,
+        employee: { select: { userId: true } },
+      },
+    });
+
+    const activeEmpIds = Array.from(new Set(openShifts.map((s) => s.employeeId)));
+    const empToUser = new Map(openShifts.map((s) => [s.employeeId, s.employee.userId]));
+
+    if (activeEmpIds.length === 0) {
+      return NextResponse.json({
+        success: true,
+        message: "No employees currently have an active open shift today.",
+        affectedCount: 0,
+      });
+    }
 
     if (action === "START_LUNCH") {
-      // Find all active WORKING events
-      const activeWorkEvents = await prisma.employeeStatusEvent.findMany({
-        where: {
-          endedAt: null,
-          statusType: "WORKING",
-        }
-      });
+      const affectedEmpIds = await prisma.$transaction(async (tx) => {
+        const activeWorkEvents = await tx.employeeStatusEvent.findMany({
+          where: {
+            employeeId: { in: activeEmpIds },
+            endedAt: null,
+            statusType: "WORKING",
+            startedAt: { gte: startOfDay, lte: endOfDay },
+          },
+          select: { employeeId: true },
+        });
 
-      if (activeWorkEvents.length === 0) {
-        return NextResponse.json({ success: true, message: "No active employees to put on break." });
-      }
+        const uniqueEmpIds = Array.from(new Set(activeWorkEvents.map((e) => e.employeeId)));
+        if (uniqueEmpIds.length === 0) return [];
 
-      const now = new Date();
-      
-      // We need to run these updates in a transaction
-      await prisma.$transaction(async (tx) => {
-        // End all working events
         await tx.employeeStatusEvent.updateMany({
           where: {
+            employeeId: { in: uniqueEmpIds },
             endedAt: null,
-            statusType: "WORKING"
+            startedAt: { gte: startOfDay, lte: endOfDay },
           },
-          data: {
-            endedAt: now
-          }
+          data: { endedAt: now },
         });
-
-        // Create new Break events for each
-        const newBreakEvents = activeWorkEvents.map(event => ({
-          employeeId: event.employeeId,
-          statusType: "Lunch",
-          startedAt: now,
-          notes: "Admin Triggered Mass Lunch Break"
-        }));
 
         await tx.employeeStatusEvent.createMany({
-          data: newBreakEvents
+          data: uniqueEmpIds.map((empId) => ({
+            employeeId: empId,
+            statusType: "LUNCH",
+            startedAt: now,
+            notes: "Company-wide lunch break initiated by admin",
+          })),
         });
+
+        return uniqueEmpIds;
       });
 
-      // Dispatch real-time notifications to all affected employees
-      const empIds = activeWorkEvents.map(e => e.employeeId);
-      prisma.employee.findMany({
-        where: { id: { in: empIds } },
-        select: { userId: true }
-      }).then((emps) => {
-        for (const emp of emps) {
-          if (emp.userId) {
+      await Promise.allSettled(
+        affectedEmpIds
+          .map((empId) => empToUser.get(empId))
+          .filter((uid): uid is string => Boolean(uid))
+          .map((recipientId) =>
             createAndSendNotification({
-              recipientId: emp.userId,
-              title: "🍱 Company Lunch Break",
-              message: "Admin has initiated lunch break for the team. Enjoy your lunch!",
+              recipientId,
+              title: "Company Lunch Break Started",
+              message: "Admin has started the scheduled lunch break. Your timer has been paused.",
+              type: "MASS_BREAK",
+              urgency: "MEDIUM",
               linkUrl: "/attendance",
-              type: "MASS_LUNCH",
-              urgency: "HIGH",
-            }).catch(() => {});
-          }
-        }
-      }).catch(() => {});
+            })
+          )
+      );
 
-      return NextResponse.json({ success: true, count: activeWorkEvents.length });
+      await logActivityEvent({
+        eventType: "MASS_LUNCH_STARTED",
+        actorId: authRes.id,
+        entityType: "ATTENDANCE",
+        entityId: dateKey,
+        metadata: { affectedCount: affectedEmpIds.length },
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `Lunch break started for ${affectedEmpIds.length} active employee(s).`,
+        affectedCount: affectedEmpIds.length,
+      });
     }
 
-    if (action === "RESUME_WORK") {
-      // Find all active Break events
-      const activeBreakEvents = await prisma.employeeStatusEvent.findMany({
+    // RESUME_WORK — strictly resumes employees currently on LUNCH break today
+    const affectedEmpIds = await prisma.$transaction(async (tx) => {
+      const activeLunchEvents = await tx.employeeStatusEvent.findMany({
         where: {
+          employeeId: { in: activeEmpIds },
           endedAt: null,
-          statusType: {
-            not: "WORKING"
-          }
-        }
+          statusType: { in: ["LUNCH", "Lunch"] },
+          startedAt: { gte: startOfDay, lte: endOfDay },
+        },
+        select: { employeeId: true },
       });
 
-      if (activeBreakEvents.length === 0) {
-        return NextResponse.json({ success: true, message: "No employees currently on break." });
-      }
+      const uniqueEmpIds = Array.from(new Set(activeLunchEvents.map((e) => e.employeeId)));
+      if (uniqueEmpIds.length === 0) return [];
 
-      const now = new Date();
-      
-      await prisma.$transaction(async (tx) => {
-        // End all break events
-        await tx.employeeStatusEvent.updateMany({
-          where: {
-            endedAt: null,
-            statusType: {
-              not: "WORKING"
-            }
-          },
-          data: {
-            endedAt: now
-          }
-        });
+      await tx.employeeStatusEvent.updateMany({
+        where: {
+          employeeId: { in: uniqueEmpIds },
+          endedAt: null,
+          statusType: { in: ["LUNCH", "Lunch"] },
+          startedAt: { gte: startOfDay, lte: endOfDay },
+        },
+        data: { endedAt: now },
+      });
 
-        // Create new Working events for each
-        const newWorkEvents = activeBreakEvents.map(event => ({
-          employeeId: event.employeeId,
+      await tx.employeeStatusEvent.createMany({
+        data: uniqueEmpIds.map((empId) => ({
+          employeeId: empId,
           statusType: "WORKING",
           startedAt: now,
-          notes: "Admin Triggered Resume Work"
-        }));
-
-        await tx.employeeStatusEvent.createMany({
-          data: newWorkEvents
-        });
+          notes: "Resumed work after company lunch break",
+        })),
       });
 
-      // Dispatch real-time notifications to all affected employees
-      const resumeEmpIds = activeBreakEvents.map(e => e.employeeId);
-      prisma.employee.findMany({
-        where: { id: { in: resumeEmpIds } },
-        select: { userId: true }
-      }).then((emps) => {
-        for (const emp of emps) {
-          if (emp.userId) {
-            createAndSendNotification({
-              recipientId: emp.userId,
-              title: "💼 Work Resumed",
-              message: "Lunch break has ended. Please resume your tasks.",
-              linkUrl: "/attendance",
-              type: "MASS_RESUME",
-              urgency: "HIGH",
-            }).catch(() => {});
-          }
-        }
-      }).catch(() => {});
+      return uniqueEmpIds;
+    });
 
-      return NextResponse.json({ success: true, count: activeBreakEvents.length });
-    }
+    await Promise.allSettled(
+      affectedEmpIds
+        .map((empId) => empToUser.get(empId))
+        .filter((uid): uid is string => Boolean(uid))
+        .map((recipientId) =>
+          createAndSendNotification({
+            recipientId,
+            title: "Lunch Break Ended — Work Resumed",
+            message: "Company lunch break has ended and your active work timer has resumed.",
+            type: "MASS_RESUME",
+            urgency: "MEDIUM",
+            linkUrl: "/attendance",
+          })
+        )
+    );
 
-    return NextResponse.json({ success: false, error: "Invalid action" }, { status: 400 });
+    await logActivityEvent({
+      eventType: "MASS_WORK_RESUMED",
+      actorId: authRes.id,
+      entityType: "ATTENDANCE",
+      entityId: dateKey,
+      metadata: { affectedCount: affectedEmpIds.length },
+    });
 
+    return NextResponse.json({
+      success: true,
+      message: `Resumed work for ${affectedEmpIds.length} employee(s).`,
+      affectedCount: affectedEmpIds.length,
+    });
   } catch (error) {
-    console.error("Mass break error:", error);
-    return NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 });
+    console.error("POST /api/attendance/mass-break error:", error);
+    return NextResponse.json({ success: false, error: "Failed to execute mass break action" }, { status: 500 });
   }
 }

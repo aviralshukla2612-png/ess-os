@@ -6,19 +6,31 @@ import {
   Clock,
   Trash2,
   Coffee,
-  ArrowUpRight,
-  Filter,
   FileDown,
-  Sparkles,
   ChevronLeft,
   ChevronRight,
   AlertCircle,
 } from "lucide-react";
 import { CalendarDatePicker } from "@/components/ui/CalendarDatePicker";
 import { BottomSheet } from "@/components/ui/BottomSheet";
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { AttendanceAiAssistant } from "@/components/attendance/AttendanceAiAssistant";
+import { useToast } from "@/components/ui/Toast";
+import { apiUrl } from "@/lib/config";
 
-export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspectedEmployee?: string }) {
+function getTodayISTDate(): string {
+  const ist = new Date(Date.now() + (5 * 60 + 30) * 60 * 1000);
+  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, "0")}-${String(
+    ist.getUTCDate()
+  ).padStart(2, "0")}`;
+}
+
+export function OwnerAttendanceHistory({
+  inspectedEmployee = "ALL",
+}: {
+  inspectedEmployee?: string;
+}) {
+  const { showToast } = useToast();
   const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -35,19 +47,18 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
   const [isAiOpen, setIsAiOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
   useEffect(() => {
-    const today = new Date().toISOString().split("T")[0];
+    const today = getTodayISTDate();
     setStartDate(today);
     setEndDate(today);
   }, []);
 
-  // Reset page when filters change
   useEffect(() => {
     setPage(1);
   }, [inspectedEmployee, startDate, endDate, department, statusFilter]);
 
-  // Fetch history when filters or page changes
   useEffect(() => {
     if (!startDate || !endDate) return;
 
@@ -67,7 +78,7 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
         queryParams.append("page", page.toString());
         queryParams.append("limit", limit.toString());
 
-        const res = await fetch(`/crmtesting/api/attendance?${queryParams.toString()}`, {
+        const res = await fetch(apiUrl(`/api/attendance?${queryParams.toString()}`), {
           signal: controller.signal,
         });
         const json = await res.json();
@@ -79,9 +90,8 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
             setTotalRecords(json.pagination.total || json.data.length);
           }
         }
-      } catch (e: any) {
-        if (e.name === "AbortError") return;
-        console.error("Attendance history fetch error:", e);
+      } catch (e: unknown) {
+        if (e instanceof Error && e.name === "AbortError") return;
       } finally {
         setLoading(false);
       }
@@ -94,22 +104,21 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
     };
   }, [inspectedEmployee, startDate, endDate, department, statusFilter, page, limit]);
 
-  const handleDelete = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this attendance record?")) return;
-
+  const executeDelete = async (id: string) => {
     try {
-      const res = await fetch(`/crmtesting/api/attendance/history/${id}`, {
+      const res = await fetch(apiUrl(`/api/attendance/history/${id}`), {
         method: "DELETE",
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setAttendanceRecords((prev) => prev.filter((record) => record.id !== id));
+        setTotalRecords((c) => Math.max(0, c - 1));
+        showToast("Attendance record deleted.", "success");
       } else {
-        alert("Failed to delete record: " + data.error);
+        showToast(data.error || "Failed to delete record.", "error");
       }
-    } catch (error) {
-      console.error(error);
-      alert("Error deleting record");
+    } catch {
+      showToast("Error deleting attendance record.", "error");
     }
   };
 
@@ -119,10 +128,12 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
       const params = new URLSearchParams();
       if (startDate) params.append("startDate", startDate);
       if (endDate) params.append("endDate", endDate);
-      if (inspectedEmployee && inspectedEmployee !== "ALL") params.append("employeeId", inspectedEmployee);
+      if (inspectedEmployee && inspectedEmployee !== "ALL") {
+        params.append("employeeId", inspectedEmployee);
+      }
       if (department && department !== "ALL") params.append("departmentId", department);
 
-      const url = `/crmtesting/api/attendance/reports/pdf?${params.toString()}`;
+      const url = apiUrl(`/api/attendance/reports/pdf?${params.toString()}`);
       const res = await fetch(url);
       if (!res.ok) throw new Error("Failed to generate PDF");
 
@@ -134,64 +145,75 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
       document.body.appendChild(a);
       a.click();
       a.remove();
-    } catch (err) {
-      alert("Error downloading attendance PDF report.");
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch {
+      showToast("Error downloading attendance PDF report.", "error");
     } finally {
       setDownloadingPdf(false);
     }
   };
 
   return (
-    <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-8 shadow-xl dark:shadow-2xl space-y-6">
-      
+    <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 md:p-8 space-y-6">
+      <ConfirmModal
+        isOpen={Boolean(deleteTargetId)}
+        onClose={() => setDeleteTargetId(null)}
+        onConfirm={() => {
+          if (deleteTargetId) void executeDelete(deleteTargetId);
+        }}
+        title="Delete Attendance Record"
+        message="Permanently delete this attendance shift record? This action is recorded in the audit log."
+        confirmText="Delete Record"
+        isDestructive
+      />
+
       {/* Top Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4 gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4 gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-3">
-            <h3 className="font-bold text-lg text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Clock className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-              Workforce Attendance & Audit History
+            <h3 className="font-bold text-lg text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+              <Clock className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              Workforce Attendance &amp; Audit History
             </h3>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800">
               {totalRecords} Total Shifts
             </span>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
             Real-time verified punch logs, work durations, and break timelines.
           </p>
         </div>
 
-        {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2.5">
           <button
+            type="button"
             onClick={() => setIsAiOpen(true)}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-bold text-xs shadow-md shadow-indigo-600/20 active:scale-95 transition-all"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white font-bold text-xs transition-all"
           >
-            <Sparkles className="w-3.5 h-3.5" />
             <span>Ask AI Assistant</span>
           </button>
 
           <button
+            type="button"
             onClick={handleDownloadPdf}
             disabled={downloadingPdf || loading}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500 font-bold text-xs shadow-xs active:scale-95 transition-all disabled:opacity-50"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-blue-500 font-bold text-xs shadow-xs transition-all disabled:opacity-50"
           >
-            <FileDown className="w-3.5 h-3.5 text-indigo-500" />
+            <FileDown className="w-3.5 h-3.5 text-blue-500" />
             <span>{downloadingPdf ? "Exporting PDF..." : "Export PDF"}</span>
           </button>
         </div>
       </div>
 
       {/* Filter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/40 p-3 rounded-2xl border border-slate-200/60 dark:border-slate-800/60 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-50/70 dark:bg-zinc-900 p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs">
         <div className="flex flex-wrap items-center gap-3">
-          {/* Department Filter */}
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-500 font-medium">Dept:</span>
+            <span className="text-zinc-500 font-medium">Dept:</span>
             <select
               value={department}
               onChange={(e) => setDepartment(e.target.value)}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 font-semibold focus:outline-hidden"
+              className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 font-semibold focus:outline-hidden"
             >
               <option value="ALL">All Departments</option>
               <option value="Engineering">Engineering</option>
@@ -202,13 +224,12 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
             </select>
           </div>
 
-          {/* Status Filter */}
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-500 font-medium">Status:</span>
+            <span className="text-zinc-500 font-medium">Status:</span>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 font-semibold focus:outline-hidden"
+              className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 font-semibold focus:outline-hidden"
             >
               <option value="ALL">All Statuses</option>
               <option value="PRESENT">Present</option>
@@ -220,7 +241,6 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
           </div>
         </div>
 
-        {/* Date Range Picker */}
         <div className="flex items-center gap-2">
           <CalendarDatePicker
             startDate={startDate}
@@ -235,9 +255,9 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
       </div>
 
       {/* Attendance Table */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200/80 dark:border-slate-800/80">
+      <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
         <table className="w-full text-left text-xs">
-          <thead className="text-slate-500 dark:text-slate-400 uppercase font-mono tracking-wider bg-slate-50 dark:bg-slate-900/50">
+          <thead className="text-zinc-500 dark:text-zinc-400 uppercase font-mono tracking-wider bg-zinc-50 dark:bg-[#111113]">
             <tr>
               <th className="p-3 font-semibold">Employee</th>
               <th className="p-3 font-semibold">Department</th>
@@ -249,20 +269,22 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
               <th className="p-3 font-semibold text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {loading ? (
               <tr>
-                <td colSpan={8} className="p-8 text-center text-slate-500 font-medium animate-pulse">
+                <td colSpan={8} className="p-8 text-center text-zinc-500 font-medium">
                   Loading verified attendance records...
                 </td>
               </tr>
             ) : attendanceRecords.length === 0 ? (
               <tr>
-                <td colSpan={8} className="p-8 text-center text-slate-500 dark:text-slate-400 font-medium">
+                <td colSpan={8} className="p-8 text-center text-zinc-500 dark:text-zinc-400 font-medium">
                   <div className="max-w-xs mx-auto space-y-2">
-                    <AlertCircle className="w-8 h-8 text-slate-400 mx-auto" />
+                    <AlertCircle className="w-8 h-8 text-zinc-400 mx-auto" />
                     <div>No attendance records found matching this criteria.</div>
-                    <p className="text-[11px] text-slate-400">Try adjusting the date range or filters above.</p>
+                    <p className="text-[11px] text-zinc-400">
+                      Try adjusting the date range or filters above.
+                    </p>
                   </div>
                 </td>
               </tr>
@@ -273,66 +295,74 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
                 const dept = record.department || record.employee?.user?.department || "General";
 
                 return (
-                  <tr key={record.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors">
-                    <td className="p-3 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  <tr
+                    key={record.id}
+                    className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors"
+                  >
+                    <td className="p-3 font-bold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
                       <Link
-                        href={`/employees/${record.employeeId || record.employee?.id}`}
-                        className="hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline transition-colors inline-flex items-center gap-1.5"
+                        href={`/employees/${record.employeeId || record.employee?.id || ""}`}
+                        className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline transition-colors inline-flex items-center gap-1.5"
                       >
-                        <div className="w-6 h-6 rounded-md bg-gradient-to-br from-indigo-500 to-indigo-600 text-white font-bold text-[10px] flex items-center justify-center">
-                          {empName[0]}
+                        <div className="w-6 h-6 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white font-bold text-[10px] flex items-center justify-center">
+                          {(empName || "E").charAt(0).toUpperCase()}
                         </div>
                         <div>
                           <div>{empName}</div>
-                          {empCode && <div className="text-[10px] font-mono text-slate-400">{empCode}</div>}
+                          {empCode && (
+                            <div className="text-[10px] font-mono text-zinc-400">{empCode}</div>
+                          )}
                         </div>
                       </Link>
                     </td>
-                    <td className="p-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-400">
+                    <td className="p-3 text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-[10px] font-medium text-zinc-600 dark:text-zinc-400">
                         {dept}
                       </span>
                     </td>
-                    <td className="p-3 font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    <td className="p-3 font-medium text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
                       {record.date}
                     </td>
-                    <td className="p-3 text-slate-600 dark:text-slate-300 font-mono">
+                    <td className="p-3 text-zinc-600 dark:text-zinc-300 font-mono">
                       {record.punchIn || "--:--"}
                     </td>
-                    <td className="p-3 text-slate-600 dark:text-slate-300 font-mono">
+                    <td className="p-3 text-zinc-600 dark:text-zinc-300 font-mono">
                       {record.punchOut || "--:--"}
                     </td>
                     <td className="p-3">
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                          record.status === "PRESENT"
+                          record.status === "PRESENT" && !record.isLate
                             ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
                             : record.status === "LATE" || record.isLate
                             ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-                            : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                            : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
                         }`}
                       >
                         {record.isLate && record.status === "PRESENT" ? "LATE" : record.status}
                       </span>
                     </td>
-                    <td className="p-3 font-mono font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
-                      {record.workHours || `${Math.floor((record.totalMinutes || 0) / 60)}h ${(record.totalMinutes || 0) % 60}m`}
+                    <td className="p-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                      {record.workHours ||
+                        `${Math.floor((record.totalMinutes || 0) / 60)}h ${(record.totalMinutes || 0) % 60}m`}
                     </td>
                     <td className="p-3 text-right">
                       <div className="flex items-center justify-end gap-2">
                         <button
+                          type="button"
                           onClick={() => {
                             setSelectedBreaks(record.breakEvents || []);
                             setSelectedEmployeeName(empName);
                             setIsBreakSheetOpen(true);
                           }}
-                          className="p-1.5 text-violet-500 hover:text-violet-700 hover:bg-violet-50 dark:hover:bg-violet-500/10 rounded transition-colors"
+                          className="p-1.5 text-zinc-500 hover:text-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-500/10 rounded transition-colors"
                           title="View Break Details"
                         >
                           <Coffee className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() => handleDelete(record.id)}
+                          type="button"
+                          onClick={() => setDeleteTargetId(record.id)}
                           className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-500/10 rounded transition-colors"
                           title="Delete Record"
                         >
@@ -349,24 +379,28 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
       </div>
 
       {/* Pagination Footer */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 text-xs text-slate-500">
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 text-xs text-zinc-500">
         <div>
-          Showing page <span className="font-bold text-slate-800 dark:text-slate-200">{page}</span> of{" "}
-          <span className="font-bold text-slate-800 dark:text-slate-200">{totalPages}</span> ({totalRecords} records)
+          Showing page{" "}
+          <span className="font-bold text-zinc-800 dark:text-zinc-200">{page}</span> of{" "}
+          <span className="font-bold text-zinc-800 dark:text-zinc-200">{totalPages}</span> (
+          {totalRecords} records)
         </div>
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             disabled={page <= 1 || loading}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition-all font-medium"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:border-blue-500 disabled:opacity-40 disabled:cursor-not-allowed transition-all font-medium"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
             Previous
           </button>
           <button
+            type="button"
             onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
             disabled={page >= totalPages || loading}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition-all font-medium"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:border-blue-500 disabled:opacity-40 disabled:cursor-not-allowed transition-all font-medium"
           >
             Next
             <ChevronRight className="w-3.5 h-3.5" />
@@ -383,32 +417,37 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
       >
         <div className="space-y-3 mt-2 max-h-[60vh] overflow-y-auto">
           {selectedBreaks.length === 0 ? (
-            <div className="p-4 text-center text-slate-500 dark:text-slate-400 text-xs">
+            <div className="p-4 text-center text-zinc-500 dark:text-zinc-400 text-xs">
               No breaks recorded for this day.
             </div>
           ) : (
             selectedBreaks.map((b) => {
-              const formatTime = (dateStr: string) =>
+              const fmt = (dateStr: string) =>
                 dateStr
-                  ? new Date(dateStr).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                  ? new Date(dateStr).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
                   : "--";
               const duration = b.endedAt
-                ? Math.round((new Date(b.endedAt).getTime() - new Date(b.startedAt).getTime()) / 60000)
+                ? Math.round(
+                    (new Date(b.endedAt).getTime() - new Date(b.startedAt).getTime()) / 60000
+                  )
                 : "Ongoing";
               return (
                 <div
                   key={b.id}
-                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 text-xs flex justify-between items-center"
+                  className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-100 dark:border-zinc-800 text-xs flex justify-between items-center"
                 >
                   <div className="space-y-1">
-                    <div className="font-bold text-slate-700 dark:text-slate-300 capitalize">
-                      {b.statusType.toLowerCase()}
+                    <div className="font-bold text-zinc-700 dark:text-zinc-300 capitalize">
+                      {(b.statusType || "break").toLowerCase()}
                     </div>
-                    <div className="text-slate-500 dark:text-slate-400 font-mono">
-                      {formatTime(b.startedAt)} - {formatTime(b.endedAt)}
+                    <div className="text-zinc-500 dark:text-zinc-400 font-mono">
+                      {fmt(b.startedAt)} - {fmt(b.endedAt)}
                     </div>
                   </div>
-                  <div className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                  <div className="font-mono font-bold text-blue-600 dark:text-blue-400">
                     {duration} {typeof duration === "number" ? "mins" : ""}
                   </div>
                 </div>
@@ -418,7 +457,6 @@ export function OwnerAttendanceHistory({ inspectedEmployee = "ALL" }: { inspecte
         </div>
       </BottomSheet>
 
-      {/* AI Assistant Modal Drawer */}
       <AttendanceAiAssistant isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} />
     </div>
   );

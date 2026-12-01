@@ -1,83 +1,99 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getMessaging, getToken, onMessage, isSupported } from 'firebase/messaging';
+import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
+import { getMessaging, getToken, onMessage, isSupported } from "firebase/messaging";
+import { BASE_PATH } from "@/lib/config";
 
 const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyBLeZ36eGS1NlzRcHZ6WoQ69T4MbTxkrmc",
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "ess-crm.firebaseapp.com",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "ess-crm",
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "ess-crm.firebasestorage.app",
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "141206567855",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "1:141206567855:web:c44898d871af5bbf47cd5a",
-  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || "G-2T6BE0LZZP",
+  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "",
+  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "",
+  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "",
+  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "",
+  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "",
+  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "",
 };
 
-// Initialize Firebase only if it hasn't been initialized already
-const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
+export function isFirebaseClientConfigured(): boolean {
+  return Boolean(
+    firebaseConfig.apiKey &&
+      firebaseConfig.projectId &&
+      firebaseConfig.messagingSenderId &&
+      firebaseConfig.appId
+  );
+}
 
-export const requestForToken = async () => {
+function getClientApp(): FirebaseApp | null {
+  if (!isFirebaseClientConfigured()) return null;
+  return !getApps().length ? initializeApp(firebaseConfig) : getApp();
+}
+
+/**
+ * Must ONLY be called after an explicit user interaction (e.g., clicking "Enable Notifications")
+ * or when Notification.permission is already "granted".
+ */
+export const requestForToken = async (allowPrompt = false): Promise<string | null> => {
   try {
     if (typeof window === "undefined") return null;
+    const app = getClientApp();
+    if (!app) return null;
 
     const supported = await isSupported();
-    if (!supported) {
-      console.log('Firebase messaging is not supported in this browser.');
-      return null;
-    }
+    if (!supported) return null;
 
-    // Request notification permission if not yet granted
-    if ("Notification" in window && Notification.permission !== "granted") {
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        console.log("Notification permission was not granted:", permission);
-        return null;
+    if ("Notification" in window) {
+      if (Notification.permission === "denied") return null;
+      if (Notification.permission !== "granted") {
+        if (!allowPrompt) return null;
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted") return null;
       }
     }
 
-    // Explicitly register service worker with fallback for /crmtesting basePath
     let registration: ServiceWorkerRegistration | undefined;
     if ("serviceWorker" in navigator) {
-      try {
-        registration = await navigator.serviceWorker.register("/crmtesting/firebase-messaging-sw.js", {
-          scope: "/crmtesting/",
-        });
-      } catch (swErr) {
-        console.warn("Failed to register SW at /crmtesting/, attempting root SW...", swErr);
-        registration = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
-      }
+      registration = await navigator.serviceWorker.register(
+        `${BASE_PATH}/firebase-messaging-sw.js`,
+        { scope: `${BASE_PATH}/` }
+      );
     }
 
-    const messaging = getMessaging(app);
-    const vapidKey =
-      process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY ||
-      "BNLuYAJRRRa4dJ9GXh0LWLXnw3qYFWATMUL4ePcFN-XkD1xRIks1-iXpl0uuK9iIt42O-QaPYvf08chYjAraBZw";
+    const vapidKey = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY;
+    if (!vapidKey) return null;
 
+    const messaging = getMessaging(app);
     const currentToken = await getToken(messaging, {
       vapidKey,
       serviceWorkerRegistration: registration,
     });
 
-    if (currentToken) {
-      return currentToken;
-    } else {
-      console.log('No registration token available. Request permission to generate one.');
-      return null;
-    }
+    return currentToken || null;
   } catch (err) {
-    console.log('An error occurred while retrieving token: ', err);
+    console.warn("FCM token retrieval notice:", err);
     return null;
   }
 };
 
-export const onMessageListener = (callback: (payload: any) => void) => {
-  if (typeof window === "undefined") return;
-  isSupported().then((supported) => {
-    if (supported) {
-      const messaging = getMessaging(app);
-      onMessage(messaging, (payload) => {
-        callback(payload);
-      });
-    }
-  });
-};
+/**
+ * Registers foreground push listener and returns an unsubscribe cleanup function.
+ */
+export const onMessageListener = (callback: (payload: any) => void): (() => void) => {
+  if (typeof window === "undefined") return () => {};
+  const app = getClientApp();
+  if (!app) return () => {};
 
-export default app;
+  let unsubscribe: (() => void) | null = null;
+  let cancelled = false;
+
+  isSupported()
+    .then((supported) => {
+      if (!supported || cancelled) return;
+      const messaging = getMessaging(app);
+      unsubscribe = onMessage(messaging, (payload) => {
+        if (!cancelled) callback(payload);
+      });
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (unsubscribe) unsubscribe();
+  };
+};

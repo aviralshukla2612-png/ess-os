@@ -17,12 +17,12 @@ import {
   FolderKanban,
   Users,
   ArrowRight,
-  Sparkles,
   Search,
   ExternalLink,
 } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import { useSession } from "next-auth/react";
+import { apiUrl } from "@/lib/config";
 
 export default function MasterDailyUpdatesPage() {
   const { showToast } = useToast();
@@ -53,12 +53,15 @@ export default function MasterDailyUpdatesPage() {
   useEffect(() => {
     fetchEmployees();
     fetchProjectsList();
+  }, []);
+
+  useEffect(() => {
     fetchDailyFeed();
   }, [selectedDate, selectedEmployeeId, selectedProjectId, selectedHealthStatus]);
 
   const fetchEmployees = async () => {
     try {
-      const res = await fetch("/crmtesting/api/employees");
+      const res = await fetch(apiUrl("/api/employees"));
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setEmployees(json.data);
@@ -70,7 +73,7 @@ export default function MasterDailyUpdatesPage() {
 
   const fetchProjectsList = async () => {
     try {
-      const res = await fetch("/crmtesting/api/projects");
+      const res = await fetch(apiUrl("/api/projects"));
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setProjects(json.data);
@@ -89,7 +92,7 @@ export default function MasterDailyUpdatesPage() {
       if (selectedProjectId && selectedProjectId !== "ALL") params.append("projectId", selectedProjectId);
       if (selectedHealthStatus && selectedHealthStatus !== "ALL") params.append("healthStatus", selectedHealthStatus);
 
-      const res = await fetch(`/crmtesting/api/daily-updates?${params.toString()}`);
+      const res = await fetch(apiUrl(`/api/daily-updates?${params.toString()}`));
       const json = await res.json();
       if (json.success && json.data) {
         setUpdates(json.data.updates || []);
@@ -164,11 +167,11 @@ export default function MasterDailyUpdatesPage() {
             : "Master live feed of daily engineering, design, and sales updates posted across all company projects."
         }
         badge={isEmployee ? "EMPLOYEE PORTAL" : `${updates.length} REPORTS LOADED`}
-        icon={<MessageSquare className="w-7 h-7 text-indigo-600 dark:text-indigo-400 animate-pulse" />}
+        icon={<MessageSquare className="w-7 h-7 text-blue-600 dark:text-blue-400" />}
         actions={
           <button
             onClick={() => setIsPostModalOpen(true)}
-            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2"
+            className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs shadow-sm transition-all flex items-center gap-2"
           >
             <Plus className="w-4 h-4" />
             <span>Post Daily Update</span>
@@ -179,62 +182,62 @@ export default function MasterDailyUpdatesPage() {
       {/* Summary KPI Metric Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {/* Total Today */}
-        <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
-          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-between">
+        <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg p-4 shadow-xs">
+          <div className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
             <span>{isEmployee ? "MY SUBMISSIONS" : "SUBMISSIONS TODAY"}</span>
-            <CheckCircle2 className="w-4 h-4 text-indigo-500" />
+            <CheckCircle2 className="w-4 h-4 text-blue-500" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-slate-100 font-mono mt-1">
+          <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono mt-1">
             {stats.totalSubmissionsToday}
           </div>
         </div>
 
         {/* Projects Updated */}
-        <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
-          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-between">
+        <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg p-4 shadow-xs">
+          <div className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
             <span>{isEmployee ? "MY ACTIVE PROJECTS" : "PROJECTS ACTIVE"}</span>
             <FolderKanban className="w-4 h-4 text-emerald-500" />
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-slate-100 font-mono mt-1">
+          <div className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100 font-mono mt-1">
             {stats.projectsUpdatedToday}
           </div>
         </div>
 
         {/* Blockers Flagged */}
-        <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
-          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-between">
+        <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg p-4 shadow-xs">
+          <div className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
             <span>{isEmployee ? "MY REPORTED BLOCKERS" : "BLOCKERS REPORTED"}</span>
             <AlertTriangle className="w-4 h-4 text-amber-500" />
           </div>
-          <div className="text-2xl font-black text-amber-600 dark:text-amber-400 font-mono mt-1">
+          <div className="text-2xl font-semibold text-amber-600 dark:text-amber-400 font-mono mt-1">
             {stats.blockersCount}
           </div>
         </div>
 
         {/* Critical Alerts */}
-        <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
-          <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-between">
+        <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-lg p-4 shadow-xs">
+          <div className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
             <span>CRITICAL / AT RISK</span>
             <AlertOctagon className="w-4 h-4 text-rose-500" />
           </div>
-          <div className="text-2xl font-black text-rose-600 dark:text-rose-400 font-mono mt-1">
+          <div className="text-2xl font-semibold text-rose-600 dark:text-rose-400 font-mono mt-1">
             {stats.criticalAlertsCount}
           </div>
         </div>
       </div>
 
       {/* Filter Toolbar Bar */}
-      <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4">
+      <div className="bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 shadow-xs space-y-4">
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300">
-            <Filter className="w-4 h-4 text-indigo-500" />
+          <div className="flex items-center gap-2 text-xs font-bold text-zinc-700 dark:text-zinc-300">
+            <Filter className="w-4 h-4 text-blue-500" />
             <span>{isEmployee ? "Filter My Progress Reports:" : "Filter Feed by Date, Member & Health:"}</span>
           </div>
 
           {(selectedDate || selectedEmployeeId !== "ALL" || selectedProjectId !== "ALL" || selectedHealthStatus !== "ALL") && (
             <button
               onClick={clearFilters}
-              className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+              className="text-xs text-blue-600 dark:text-blue-400 font-bold hover:underline"
             >
               Reset Filters
             </button>
@@ -244,7 +247,7 @@ export default function MasterDailyUpdatesPage() {
         <div className={`grid grid-cols-1 sm:grid-cols-2 ${isEmployee ? "lg:grid-cols-3" : "lg:grid-cols-4"} gap-3 text-xs`}>
           {/* Calendar Date Picker */}
           <div>
-            <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+            <label className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 block mb-1">
               Inspection Date
             </label>
             <div className="relative flex items-center">
@@ -253,7 +256,7 @@ export default function MasterDailyUpdatesPage() {
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
                 onClick={(e) => (e.currentTarget as any).showPicker?.()}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 pl-9 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 dark:[color-scheme:dark] cursor-pointer text-xs"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 pl-9 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 dark:[color-scheme:dark] cursor-pointer text-xs"
               />
               <button
                 type="button"
@@ -261,10 +264,10 @@ export default function MasterDailyUpdatesPage() {
                   const input = e.currentTarget.parentElement?.querySelector('input[type="date"]') as HTMLInputElement;
                   input?.showPicker?.();
                 }}
-                className="absolute left-2.5 text-slate-400 hover:text-indigo-500 transition-colors"
+                className="absolute left-2.5 text-zinc-400 hover:text-blue-500 transition-colors"
                 title="Open Calendar"
               >
-                <Calendar className="w-3.5 h-3.5 text-indigo-500" />
+                <Calendar className="w-3.5 h-3.5 text-blue-500" />
               </button>
             </div>
           </div>
@@ -272,18 +275,18 @@ export default function MasterDailyUpdatesPage() {
           {/* Employee Filter - only shown to Admin / Sub-Admin */}
           {!isEmployee && (
             <div>
-              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+              <label className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 block mb-1">
                 Team Member
               </label>
               <select
                 value={selectedEmployeeId}
                 onChange={(e) => setSelectedEmployeeId(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
               >
                 <option value="ALL">All Team Members</option>
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
-                    👤 {emp.name} ({emp.designation || "Staff"})
+                    {emp.name} ({emp.designation || "Staff"})
                   </option>
                 ))}
               </select>
@@ -292,13 +295,13 @@ export default function MasterDailyUpdatesPage() {
 
           {/* Project Filter */}
           <div>
-            <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+            <label className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 block mb-1">
               Project Workspace
             </label>
             <select
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
             >
               <option value="ALL">All Projects</option>
               {projects.map((p) => (
@@ -311,18 +314,18 @@ export default function MasterDailyUpdatesPage() {
 
           {/* Health Status Filter */}
           <div>
-            <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+            <label className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 block mb-1">
               Status Flag
             </label>
             <select
               value={selectedHealthStatus}
               onChange={(e) => setSelectedHealthStatus(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+              className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
             >
               <option value="ALL">All Statuses</option>
-              <option value="ON_TRACK">🟢 On Track Only</option>
-              <option value="AT_RISK">🟡 Minor Risk Only</option>
-              <option value="BLOCKED">🔴 Blocked / Urgent</option>
+              <option value="ON_TRACK">On Track Only</option>
+              <option value="AT_RISK">Minor Risk Only</option>
+              <option value="BLOCKED">Blocked / Urgent</option>
             </select>
           </div>
         </div>
@@ -330,18 +333,18 @@ export default function MasterDailyUpdatesPage() {
 
       {/* Main Reports Feed */}
       {loading ? (
-        <div className="p-12 text-center text-slate-400 text-sm animate-pulse">
+        <div className="p-12 text-center text-zinc-400 text-sm">
           Loading master daily updates feed from database...
         </div>
       ) : updates.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-12 text-center text-xs text-slate-400 space-y-3">
-          <MessageSquare className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-700" />
-          <p className="font-semibold text-sm text-slate-600 dark:text-slate-400">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-12 text-center text-xs text-zinc-400 space-y-3">
+          <MessageSquare className="w-8 h-8 mx-auto text-zinc-300 dark:text-zinc-700" />
+          <p className="font-semibold text-sm text-zinc-600 dark:text-zinc-400">
             No daily progress reports match the selected criteria.
           </p>
           <button
             onClick={() => setIsPostModalOpen(true)}
-            className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+            className="text-blue-600 dark:text-blue-400 font-bold hover:underline"
           >
             + Post a new progress report
           </button>
@@ -354,31 +357,31 @@ export default function MasterDailyUpdatesPage() {
             return (
               <div
                 key={update.id}
-                className="bg-white/80 dark:bg-slate-900/70 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 shadow-xs hover:shadow-lg transition-all space-y-4 group"
+                className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors space-y-4 group"
               >
                 {/* Header: Project Badge, Client & Timestamp */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800 pb-4">
                   <div className="flex items-center gap-2 flex-wrap">
                     {update.projectId ? (
                       <>
-                        <span className="font-mono text-xs font-bold text-indigo-700 dark:text-indigo-400 px-2.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20">
+                        <span className="font-mono text-xs font-bold text-blue-700 dark:text-blue-400 px-2.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20">
                           {update.projectCode}
                         </span>
                         <Link
                           href={`/projects/${update.projectId}`}
-                          className="font-extrabold text-sm text-slate-900 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors inline-flex items-center gap-1.5"
+                          className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 transition-colors inline-flex items-center gap-1.5"
                         >
                           <span>{update.projectName}</span>
-                          <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                          <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
                         </Link>
                         {update.clientName && (
-                          <span className="text-xs text-slate-500 dark:text-slate-400">
-                            • 🏢 {update.clientName}
+                          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                            • {update.clientName}
                           </span>
                         )}
                       </>
                     ) : (
-                      <span className="font-mono text-xs font-bold text-slate-600 dark:text-slate-400 px-2.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                      <span className="font-mono text-xs font-bold text-zinc-600 dark:text-zinc-400 px-2.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700">
                         General Workspace
                       </span>
                     )}
@@ -391,7 +394,7 @@ export default function MasterDailyUpdatesPage() {
                       {healthBadge.icon}
                       <span>{healthBadge.label}</span>
                     </span>
-                    <span className="text-[11px] font-mono text-slate-400">
+                    <span className="text-[11px] font-mono text-zinc-400">
                       {formatDateTime(update.createdAt, update.formattedDate)}
                     </span>
                   </div>
@@ -400,31 +403,31 @@ export default function MasterDailyUpdatesPage() {
                 {/* Author Info & Headline */}
                 <div className="space-y-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold text-xs shrink-0">
+                    <div className="w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-xs shrink-0">
                       {update.author.name ? update.author.name.charAt(0).toUpperCase() : "U"}
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-extrabold text-xs text-slate-900 dark:text-slate-100">
+                      <span className="font-semibold text-xs text-zinc-900 dark:text-zinc-100">
                         {update.author.name}
                       </span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold border border-slate-200 dark:border-slate-700">
-                        👤 {update.author.roleInProject}
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-semibold border border-zinc-200 dark:border-zinc-700">
+                        {update.author.roleInProject}
                       </span>
                     </div>
                   </div>
 
-                  <h3 className="font-extrabold text-sm text-slate-900 dark:text-slate-100 pl-9">
+                  <h3 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 pl-9">
                     {update.title}
                   </h3>
 
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap pl-9 font-medium">
+                  <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap pl-9 font-medium">
                     {update.content}
                   </p>
                 </div>
 
                 {/* Blocker Alert */}
                 {update.blockers && (
-                  <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs ml-9 space-y-1">
+                  <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs ml-9 space-y-1">
                     <div className="flex items-center gap-1.5 font-bold text-rose-700 dark:text-rose-400 text-[11px]">
                       <ShieldAlert className="w-4 h-4" />
                       <span>Reported Blocker:</span>

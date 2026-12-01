@@ -5,14 +5,13 @@ import { useSession } from "next-auth/react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   ShieldAlert,
-  Calendar,
   CreditCard,
   Building2,
   User,
   ArrowRight,
   X,
-  Sparkles,
 } from "lucide-react";
+import { apiUrl } from "@/lib/config";
 
 export function KycReminderPopup() {
   const { data: session, status } = useSession();
@@ -21,128 +20,148 @@ export function KycReminderPopup() {
   const [isOpen, setIsOpen] = useState(false);
 
   useEffect(() => {
-    // Only check for authenticated employees/sub-admins when not already on KYC page or login
+    const role = session?.user?.role;
     if (
       status !== "authenticated" ||
       !session?.user ||
+      role === "OWNER" ||
+      role === "CLIENT" ||
       pathname?.includes("/kyc") ||
       pathname?.includes("/login")
     ) {
       return;
     }
 
-    // Check if dismissed in this browser session
-    const isDismissed = sessionStorage.getItem("kyc_deadline_reminder_dismissed");
-    if (isDismissed === "true") return;
+    try {
+      if (sessionStorage.getItem("kyc_reminder_dismissed") === "true") return;
+    } catch {
+      return;
+    }
 
-    // Fetch user's KYC status
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const checkKycStatus = async () => {
       try {
-        const res = await fetch("/crmtesting/api/kyc");
+        const res = await fetch(apiUrl("/api/kyc"));
+        if (!res.ok || cancelled) return;
         const json = await res.json();
-        if (json.success && json.data) {
-          // If status is not approved, show the urgent reminder popup
-          if (json.data.status === "NOT_SUBMITTED" || json.data.status === "REJECTED") {
-            // Small delay for smooth entrance
-            const timer = setTimeout(() => {
-              setIsOpen(true);
-            }, 1200);
-            return () => clearTimeout(timer);
-          }
+        if (cancelled) return;
+        if (
+          json.success &&
+          json.data &&
+          (json.data.status === "NOT_SUBMITTED" || json.data.status === "REJECTED")
+        ) {
+          timer = setTimeout(() => {
+            if (!cancelled) setIsOpen(true);
+          }, 1200);
         }
       } catch {
-        // Ignored
+        // ignored
       }
     };
 
     checkKycStatus();
-  }, [session, status, pathname]);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [session?.user, status, pathname]);
 
   const handleDismiss = () => {
     setIsOpen(false);
-    sessionStorage.setItem("kyc_deadline_reminder_dismissed", "true");
+    try {
+      sessionStorage.setItem("kyc_reminder_dismissed", "true");
+    } catch {}
   };
 
   const handleGoToKyc = () => {
     setIsOpen(false);
-    sessionStorage.setItem("kyc_deadline_reminder_dismissed", "true");
+    try {
+      sessionStorage.setItem("kyc_reminder_dismissed", "true");
+    } catch {}
     router.push("/kyc");
   };
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
-      <div className="relative max-w-lg w-full bg-white dark:bg-slate-900 rounded-3xl border-2 border-amber-500/40 shadow-2xl overflow-hidden p-6 sm:p-8 space-y-6 text-slate-900 dark:text-slate-100">
-        {/* Glow effect */}
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-48 h-2 bg-amber-500 rounded-b-full shadow-lg shadow-amber-500/50" />
-
-        <button
-          onClick={handleDismiss}
-          className="absolute right-4 top-4 p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        {/* Icon & Urgency Tag */}
-        <div className="flex flex-col items-center text-center space-y-3 pt-2">
-          <div className="w-16 h-16 rounded-3xl bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shadow-lg shadow-amber-500/20">
-            <ShieldAlert className="w-8 h-8 animate-pulse" />
+    <div className="fixed inset-0 z-[100] bg-zinc-950/50 flex items-center justify-center p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="relative max-w-md w-full bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-elevated p-6 space-y-5 text-zinc-900 dark:text-zinc-100"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                Payroll Compliance
+              </span>
+              <h2 className="text-[15px] font-semibold text-zinc-950 dark:text-zinc-50">
+                Submit KYC Verification Details
+              </h2>
+            </div>
           </div>
 
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-            <Calendar className="w-3.5 h-3.5" />
-            <span>MANDATORY DEADLINE: 23 SEPTEMBER</span>
-          </div>
-
-          <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
-            Action Required: Submit Your KYC Details
-          </h2>
-
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-md">
-            As per organizational compliance and payroll policies, all team members are required to upload their identification and bank documents before <strong>23 September</strong>.
-          </p>
+          <button
+            type="button"
+            onClick={handleDismiss}
+            aria-label="Close KYC reminder"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Required Documents Checklist */}
-        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 space-y-2.5">
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-            Required Submissions:
+        <p className="text-[13px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+          Upload your encrypted identification and bank payout details so HR &amp; Payroll can
+          verify your employee profile.
+        </p>
+
+        <div className="p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-2">
+          <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 block">
+            Required documents
           </span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-semibold">
-            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-              <CreditCard className="w-4 h-4 text-indigo-500 flex-shrink-0" />
-              <span>Aadhaar Front & Back</span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+            <div className="flex items-center gap-2">
+              <CreditCard className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <span>Aadhaar Front &amp; Back</span>
             </div>
-            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-              <CreditCard className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+            <div className="flex items-center gap-2">
+              <CreditCard className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
               <span>PAN Card Document</span>
             </div>
-            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-              <User className="w-4 h-4 text-purple-500 flex-shrink-0" />
+            <div className="flex items-center gap-2">
+              <User className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
               <span>Passport Size Photo</span>
             </div>
-            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-              <Building2 className="w-4 h-4 text-amber-500 flex-shrink-0" />
-              <span>Bank A/C & Passbook Proof</span>
+            <div className="flex items-center gap-2">
+              <Building2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <span>Bank A/C &amp; Passbook</span>
             </div>
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
+            type="button"
             onClick={handleDismiss}
-            className="w-full sm:w-1/3 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition-all"
+            className="h-9 px-3.5 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 font-medium text-xs transition-colors"
           >
             Remind Me Later
           </button>
           <button
+            type="button"
             onClick={handleGoToKyc}
-            className="w-full sm:w-2/3 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs shadow-xl shadow-amber-500/25 transition-all flex items-center justify-center gap-2"
+            className="h-9 px-4 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:opacity-90 text-white dark:text-zinc-900 font-medium text-xs transition-opacity flex items-center gap-1.5"
           >
-            <span>Complete KYC Now</span>
-            <ArrowRight className="w-4 h-4" />
+            <span>Complete KYC</span>
+            <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

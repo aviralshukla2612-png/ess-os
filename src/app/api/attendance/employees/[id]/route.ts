@@ -1,31 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
 import { AttendanceService, AttendanceServiceError } from "@/lib/attendance/attendanceService";
+import { AttendanceQuerySchema } from "@/lib/attendance/types";
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
+  const authResult = await requireAuth();
+  if (authResult instanceof NextResponse) return authResult;
+
   try {
-    const authResult = await requireAuth();
-    if (authResult instanceof NextResponse) return authResult;
-    const user = authResult;
-
-    const { id } = params;
-    if (!id) {
-      return NextResponse.json({ success: false, error: "Missing employee ID" }, { status: 400 });
-    }
-
+    const { id } = await context.params;
     const { searchParams } = new URL(req.url);
-    const startDate = searchParams.get("startDate") || undefined;
-    const endDate = searchParams.get("endDate") || undefined;
-    const page = searchParams.get("page") ? parseInt(searchParams.get("page")!, 10) : 1;
-    const limit = searchParams.get("limit") ? parseInt(searchParams.get("limit")!, 10) : 20;
+
+    const parsed = AttendanceQuerySchema.safeParse({
+      startDate: searchParams.get("startDate") || undefined,
+      endDate: searchParams.get("endDate") || undefined,
+      page: searchParams.get("page") || "1",
+      limit: searchParams.get("limit") || "20",
+    });
+
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: "Validation Error", details: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
+    }
 
     const result = await AttendanceService.getEmployeeHistory(
       id,
-      { startDate, endDate, page, limit },
-      user
+      {
+        startDate: parsed.data.startDate,
+        endDate: parsed.data.endDate,
+        page: parsed.data.page,
+        limit: parsed.data.limit,
+      },
+      authResult
     );
 
     return NextResponse.json({
@@ -33,14 +44,14 @@ export async function GET(
       data: result.data,
       pagination: result.pagination,
     });
-  } catch (error: any) {
+  } catch (error) {
     if (error instanceof AttendanceServiceError) {
       return NextResponse.json(
         { success: false, error: error.message, details: error.details },
         { status: error.statusCode }
       );
     }
-    console.error("[API /api/attendance/employees/[id] GET Error]:", error);
-    return NextResponse.json({ success: false, error: "Failed to fetch employee attendance history" }, { status: 500 });
+    console.error("GET /api/attendance/employees/[id] error:", error);
+    return NextResponse.json({ success: false, error: "Failed to fetch employee attendance" }, { status: 500 });
   }
 }

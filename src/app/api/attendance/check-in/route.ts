@@ -9,6 +9,13 @@ export async function POST(req: NextRequest) {
     if (authResult instanceof NextResponse) return authResult;
     const user = authResult;
 
+    if (user.activeRole === "CLIENT") {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Client accounts cannot check in." },
+        { status: 403 }
+      );
+    }
+
     // Check device header (desktop/laptop requirement)
     const userAgent = req.headers.get("user-agent") || "";
     const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(userAgent);
@@ -41,7 +48,7 @@ export async function POST(req: NextRequest) {
       success: true,
       data,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (error instanceof AttendanceServiceError) {
       return NextResponse.json(
         { success: false, error: error.message, details: error.details },

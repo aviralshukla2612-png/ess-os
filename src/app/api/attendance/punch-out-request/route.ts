@@ -1,107 +1,100 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
-import { notifyAdmins, formatToIST } from "@/lib/notifications";
+import { notifyAdmins } from "@/lib/notifications";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { z } from "zod";
+
+const punchOutReqSchema = z.object({
+  reason: z.string().trim().min(3, "A reason for early punch-out is required").max(500),
+});
 
 export async function POST(req: Request) {
   const authRes = await requireAuth();
   if (authRes instanceof NextResponse) return authRes;
 
-  if (!authRes.employeeId) {
-    return NextResponse.json({ success: false, error: "Forbidden: No employee profile linked" }, { status: 403 });
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
   }
 
   try {
-    const body = await req.json();
-    const { reason } = body;
-    const employeeId = authRes.employeeId;
+    const rawBody = await req.json().catch(() => null);
+    const parsed = punchOutReqSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Reason is required" },
+        { status: 400 }
+      );
+    }
 
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date();
-    endOfDay.setHours(23, 59, 59, 999);
-
-    // Look up real employee UUID
     const employee = await prisma.employee.findFirst({
-      where: {
-        OR: [
-          { id: employeeId },
-          { employeeIdCode: employeeId }
-        ]
-      },
-      include: {
-        user: true,
-      }
+      where: authRes.employeeId ? { id: authRes.employeeId } : { userId: authRes.id },
+      select: { id: true, user: { select: { name: true } } },
     });
 
     if (!employee) {
-      return NextResponse.json({ success: false, error: "Employee profile not found" }, { status: 404 });
+      return NextResponse.json(
+        { success: false, error: "No employee profile linked to your account" },
+        { status: 403 }
+      );
     }
 
-    let attendance = await prisma.attendance.findFirst({
+    const { startOfDay, endOfDay, dateKey } = getISTDayRange();
+
+    // Strictly require an active open shift today — NEVER fabricate a fake 4-hour record
+    const activeAttendance = await prisma.attendance.findFirst({
       where: {
         employeeId: employee.id,
-        date: {
-          gte: startOfDay,
-          lte: endOfDay,
-        },
-        punchOut: null
-      }
+        punchOut: null,
+        OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }],
+      },
+      orderBy: { punchIn: "desc" },
     });
 
-    if (!attendance) {
-      // Create a mock record if UI is in WORKING state but DB is empty
-      attendance = await prisma.attendance.create({
-        data: {
-          employeeId: employee.id,
-          date: new Date(),
-          punchIn: new Date(Date.now() - 4 * 3600 * 1000), // 4 hours ago
-          status: "PRESENT",
-          totalMinutes: 240,
-        }
-      });
+    if (!activeAttendance) {
+      return NextResponse.json(
+        { success: false, error: "No active open shift found for today. You must be punched in first." },
+        { status: 400 }
+      );
     }
 
-    if (attendance.punchOutRequestStatus === "PENDING") {
-      return NextResponse.json({ success: false, error: "You already have a pending punch-out request." }, { status: 400 });
+    if (activeAttendance.punchOutRequestStatus === "PENDING") {
+      return NextResponse.json(
+        { success: false, error: "An early punch-out request is already pending approval." },
+        { status: 409 }
+      );
     }
 
-    // Needs reason and approval for early punch out
-    if (!reason || reason.trim() === "") {
-      return NextResponse.json({ success: false, requireReason: true, error: "A reason is required to punch out early." }, { status: 400 });
-    }
-
-    const now = new Date();
     const updated = await prisma.attendance.update({
-      where: { id: attendance.id },
+      where: { id: activeAttendance.id },
       data: {
-        punchOutReason: reason,
+        punchOutReason: parsed.data.reason,
         punchOutRequestStatus: "PENDING",
-        punchOutRequestedAt: now,
-      }
+        punchOutRequestedAt: new Date(),
+      },
     });
 
-    // Notify admins about the early punch-out approval request
-    const empName = employee.user?.name || "An employee";
-    const timeFormatted = formatToIST(now);
+    const empName = employee.user?.name || authRes.name;
     notifyAdmins({
-      title: `⚠️ Early Punch-Out Request: ${empName}`,
-      message: `${empName} requested early punch-out approval at ${timeFormatted}. Reason: "${reason}".`,
-      linkUrl: "/attendance",
+      title: `Early Punch-Out Request: ${empName}`,
+      message: `${empName} requested early punch-out. Reason: "${parsed.data.reason}".`,
+      linkUrl: "/attendance-requests",
       type: "PUNCH_OUT_REQUEST",
       urgency: "HIGH",
       metadata: {
+        attendanceId: updated.id,
         employeeId: employee.id,
-        employeeName: empName,
-        reason,
-        time: timeFormatted,
+        reason: parsed.data.reason,
       },
-    }).catch((err) => console.error("Admin notification error on punch-out request:", err));
+    }).catch(() => {});
 
-    return NextResponse.json({ success: true, data: updated });
-
+    return NextResponse.json({
+      success: true,
+      message: "Early punch-out request submitted for admin approval",
+      data: updated,
+    });
   } catch (error) {
-    console.error("Punch Out Request Error:", error);
-    return NextResponse.json({ success: false, error: "Failed to request punch out" }, { status: 500 });
+    console.error("POST /api/attendance/punch-out-request error:", error);
+    return NextResponse.json({ success: false, error: "Failed to submit punch-out request" }, { status: 500 });
   }
 }

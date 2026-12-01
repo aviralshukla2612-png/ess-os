@@ -6,6 +6,7 @@ import {
   getISTMonthRange,
   formatTimeIST,
   isLateArrival,
+  calculateNetWorkAndBreakMinutes,
 } from "./dateUtils";
 import {
   AttendanceQuery,
@@ -18,9 +19,9 @@ import { notifyAdmins, formatToIST } from "@/lib/notifications";
 
 export class AttendanceServiceError extends Error {
   statusCode: number;
-  details?: any;
+  details?: unknown;
 
-  constructor(message: string, statusCode = 400, details?: any) {
+  constructor(message: string, statusCode = 400, details?: unknown) {
     super(message);
     this.name = "AttendanceServiceError";
     this.statusCode = statusCode;
@@ -40,14 +41,15 @@ export function hasAdminAttendanceAccess(user: CurrentUserSession): boolean {
 }
 
 /**
- * Lazy cleanup of forgotten un-punched-out shifts from previous days.
+ * Safe cleanup of forgotten un-punched-out shifts from previous IST calendar days.
+ * Uses strict IST day-end boundaries (23:59:59.999 IST) and deducts logged breaks consistently.
  */
-export async function closeDanglingPreviousShifts(employeeId?: string) {
-  const { startOfDay } = getISTDayRange();
+export async function closeDanglingPreviousShifts(employeeId?: string): Promise<number> {
+  const { startOfDay: todayStartIST } = getISTDayRange();
 
   const whereClause: any = {
     punchOut: null,
-    date: { lt: startOfDay },
+    punchIn: { lt: todayStartIST },
   };
   if (employeeId) {
     whereClause.employeeId = employeeId;
@@ -57,46 +59,102 @@ export async function closeDanglingPreviousShifts(employeeId?: string) {
     where: whereClause,
   });
 
+  let closed = 0;
+
   for (const record of forgotten) {
-    const autoPunchOut = new Date(record.date);
-    autoPunchOut.setHours(23, 59, 59, 0);
+    const { startOfDay, endOfDay: autoPunchOut } = getISTDayRange(record.punchIn || record.date);
 
-    const punchInMs = new Date(record.punchIn).getTime();
-    const totalMinutes = Math.max(0, Math.floor((autoPunchOut.getTime() - punchInMs) / 60000));
+    const breakEvents = await prisma.employeeStatusEvent.findMany({
+      where: {
+        employeeId: record.employeeId,
+        startedAt: { gte: startOfDay, lte: autoPunchOut },
+        statusType: { not: "WORKING" },
+      },
+      select: { startedAt: true, endedAt: true },
+    });
 
-    await prisma.$transaction([
-      prisma.attendance.update({
-        where: { id: record.id },
+    const { netWorkMinutes } = calculateNetWorkAndBreakMinutes(
+      record.punchIn,
+      autoPunchOut,
+      breakEvents
+    );
+
+    const res = await prisma.$transaction(async (tx) => {
+      const updated = await tx.attendance.updateMany({
+        where: { id: record.id, punchOut: null },
         data: {
           punchOut: autoPunchOut,
-          totalMinutes,
-          status: record.status || "PRESENT",
-          punchOutReason: "Auto punch-out: system shift closure at day boundary.",
+          totalMinutes: netWorkMinutes,
+          status: record.status || (isLateArrival(record.punchIn) ? "LATE" : "PRESENT"),
+          punchOutReason: "Auto punch-out: system shift closure at IST day boundary.",
         },
-      }),
-      prisma.employeeStatusEvent.updateMany({
-        where: {
-          employeeId: record.employeeId,
-          endedAt: null,
-          startedAt: {
-            lte: autoPunchOut,
+      });
+
+      if (updated.count > 0) {
+        await tx.employeeStatusEvent.updateMany({
+          where: {
+            employeeId: record.employeeId,
+            endedAt: null,
+            startedAt: { gte: startOfDay, lte: autoPunchOut },
           },
-        },
-        data: { endedAt: autoPunchOut },
-      }),
-    ]);
+          data: { endedAt: autoPunchOut },
+        });
+      }
+
+      return updated.count;
+    });
+
+    closed += res;
   }
+
+  return closed;
+}
+
+function calculateOverlapDays(
+  leaveStart: Date,
+  leaveEnd: Date,
+  monthStart: Date,
+  monthEnd: Date,
+  declaredDays: number
+): number {
+  const lStart = new Date(leaveStart);
+  const lEnd = new Date(leaveEnd);
+  const clampedStart = lStart > monthStart ? lStart : monthStart;
+  const clampedEnd = lEnd < monthEnd ? lEnd : monthEnd;
+  if (clampedEnd < clampedStart) return 0;
+
+  const fullStartKey = getISTDateString(lStart);
+  const fullEndKey = getISTDateString(lEnd);
+  const clampStartKey = getISTDateString(clampedStart);
+  const clampEndKey = getISTDateString(clampedEnd);
+
+  // If leave fits completely within the queried month, preserve half-day/exact declaredDays
+  if (fullStartKey === clampStartKey && fullEndKey === clampEndKey) {
+    return Math.max(0, declaredDays);
+  }
+
+  const diffDays =
+    Math.floor(
+      (getISTDayRange(clampEndKey).startOfDay.getTime() -
+        getISTDayRange(clampStartKey).startOfDay.getTime()) /
+        86_400_000
+    ) + 1;
+
+  return Math.min(Math.max(0, declaredDays), Math.max(0, diffDays));
 }
 
 export class AttendanceService {
   /**
    * 1. GET /api/attendance
-   * List attendance records with filtering, pagination, sorting, and strict RBAC.
+   * List attendance records with filtering, pagination, batched break computation (zero N+1), and strict RBAC.
    */
   static async listAttendance(query: AttendanceQuery, caller: CurrentUserSession) {
+    if (caller.activeRole === "CLIENT") {
+      throw new AttendanceServiceError("Forbidden", 403);
+    }
+
     const isAdmin = hasAdminAttendanceAccess(caller);
 
-    // RBAC: Non-admin can ONLY query their own records
     let targetEmployeeId = query.employeeId;
     if (!isAdmin) {
       if (!caller.employeeId) {
@@ -108,23 +166,18 @@ export class AttendanceService {
       targetEmployeeId = caller.employeeId;
     }
 
-    // Build Prisma where filter
     const where: any = {};
 
     if (targetEmployeeId && targetEmployeeId !== "ALL") {
       where.employeeId = targetEmployeeId;
     }
 
-    // Department filtering
-    if (query.departmentId) {
+    if (query.departmentId && isAdmin) {
       where.employee = {
-        user: {
-          department: query.departmentId,
-        },
+        user: { department: query.departmentId },
       };
     }
 
-    // Date filtering
     if (query.date) {
       const { startOfDay, endOfDay } = getISTDayRange(query.date);
       where.date = { gte: startOfDay, lte: endOfDay };
@@ -140,12 +193,10 @@ export class AttendanceService {
       where.date = { lte: endOfDay };
     }
 
-    // Status filtering
     if (query.status) {
       where.status = query.status;
     }
 
-    // Run count & query in parallel
     const skip = (query.page - 1) * query.limit;
     const take = query.limit;
 
@@ -158,7 +209,9 @@ export class AttendanceService {
         orderBy: { [query.sortBy]: query.sortOrder },
         include: {
           employee: {
-            include: {
+            select: {
+              id: true,
+              employeeIdCode: true,
               user: {
                 select: {
                   id: true,
@@ -175,66 +228,80 @@ export class AttendanceService {
       }),
     ]);
 
-    // Enrich records with break calculations and IST formatting
-    const enriched = await Promise.all(
-      rawRecords.map(async (record) => {
-        const { startOfDay, endOfDay } = getISTDayRange(record.date);
+    // Single batched break query across all returned rows (eliminates N+1!)
+    const employeeIds = Array.from(new Set(rawRecords.map((r) => r.employeeId)));
+    let minStart: Date | null = null;
+    let maxEnd: Date | null = null;
 
-        const breakEvents = await prisma.employeeStatusEvent.findMany({
-          where: {
-            employeeId: record.employeeId,
-            startedAt: { gte: startOfDay, lte: endOfDay },
-            statusType: { not: "WORKING" },
-          },
-        });
+    for (const r of rawRecords) {
+      const { startOfDay, endOfDay } = getISTDayRange(r.punchIn || r.date);
+      if (!minStart || startOfDay < minStart) minStart = startOfDay;
+      if (!maxEnd || endOfDay > maxEnd) maxEnd = endOfDay;
+    }
 
-        let breakMinutes = 0;
-        const now = new Date();
-        breakEvents.forEach((b) => {
-          const end = b.endedAt || (record.punchOut || now);
-          const diffMs = end.getTime() - b.startedAt.getTime();
-          breakMinutes += Math.max(0, Math.floor(diffMs / 60000));
-        });
+    const allBreakEvents =
+      employeeIds.length > 0 && minStart && maxEnd
+        ? await prisma.employeeStatusEvent.findMany({
+            where: {
+              employeeId: { in: employeeIds },
+              startedAt: { gte: minStart, lte: maxEnd },
+              statusType: { not: "WORKING" },
+            },
+            select: { employeeId: true, startedAt: true, endedAt: true },
+          })
+        : [];
 
-        let totalElapsedMinutes = record.totalMinutes || 0;
-        if (!record.punchOut && record.punchIn) {
-          const punchInTime = new Date(record.punchIn).getTime();
-          totalElapsedMinutes = Math.max(0, Math.floor((now.getTime() - punchInTime) / 60000) - breakMinutes);
-        }
+    const breaksByEmpDay = new Map<string, Array<{ startedAt: Date; endedAt: Date | null }>>();
+    for (const ev of allBreakEvents) {
+      const key = `${ev.employeeId}:${getISTDateString(ev.startedAt)}`;
+      const list = breaksByEmpDay.get(key) || [];
+      list.push({ startedAt: ev.startedAt, endedAt: ev.endedAt });
+      breaksByEmpDay.set(key, list);
+    }
 
-        const isLate = record.punchIn ? isLateArrival(record.punchIn) : false;
+    const now = new Date();
+    const enriched = rawRecords.map((record) => {
+      const dateKey = record.dateKey || getISTDateString(record.punchIn || record.date);
+      const dayBreaks = breaksByEmpDay.get(`${record.employeeId}:${dateKey}`) || [];
+      const effectiveEnd = record.punchOut || now;
+      const calc = calculateNetWorkAndBreakMinutes(record.punchIn, effectiveEnd, dayBreaks);
 
-        return {
-          id: record.id,
-          employeeId: record.employeeId,
-          employeeCode: record.employee.employeeIdCode,
-          employeeName: record.employee.user.name,
-          employeeEmail: record.employee.user.email,
-          department: record.employee.user.department,
-          designation: record.employee.user.designation,
-          avatarUrl: record.employee.user.avatarUrl,
-          date: getISTDateString(record.date),
-          rawDate: record.date,
-          punchIn: record.punchIn ? formatTimeIST(record.punchIn) : null,
-          punchOut: record.punchOut ? formatTimeIST(record.punchOut) : null,
-          rawPunchIn: record.punchIn,
-          rawPunchOut: record.punchOut,
-          status: isLate && record.status === "PRESENT" ? "LATE" : record.status,
-          isLate,
-          totalMinutes: totalElapsedMinutes,
-          breakMinutes,
-          workHours: `${Math.floor(totalElapsedMinutes / 60)}h ${totalElapsedMinutes % 60}m`,
-          punchOutReason: record.punchOutReason,
-          punchOutRequestStatus: record.punchOutRequestStatus,
-        };
-      })
-    );
+      const totalElapsedMinutes = record.punchOut
+        ? record.totalMinutes ?? calc.netWorkMinutes
+        : calc.netWorkMinutes;
+
+      const isLate = record.punchIn ? isLateArrival(record.punchIn) : false;
+
+      return {
+        id: record.id,
+        employeeId: record.employeeId,
+        employeeCode: record.employee.employeeIdCode,
+        employeeName: record.employee.user.name,
+        employeeEmail: record.employee.user.email,
+        department: record.employee.user.department,
+        designation: record.employee.user.designation,
+        avatarUrl: record.employee.user.avatarUrl,
+        date: dateKey,
+        rawDate: record.date,
+        punchIn: record.punchIn ? formatTimeIST(record.punchIn) : null,
+        punchOut: record.punchOut ? formatTimeIST(record.punchOut) : null,
+        rawPunchIn: record.punchIn,
+        rawPunchOut: record.punchOut,
+        status: isLate && (record.status === "PRESENT" || record.status === "COMPLETED") ? "LATE" : record.status,
+        isLate,
+        totalMinutes: totalElapsedMinutes,
+        breakMinutes: calc.breakMinutes,
+        workHours: `${Math.floor(totalElapsedMinutes / 60)}h ${totalElapsedMinutes % 60}m`,
+        punchOutReason: record.punchOutReason,
+        punchOutRequestStatus: record.punchOutRequestStatus,
+      };
+    });
 
     const pagination: PaginationMeta = {
       page: query.page,
       limit: query.limit,
       total,
-      totalPages: Math.ceil(total / query.limit) || 1,
+      totalPages: Math.max(1, Math.ceil(total / query.limit)),
     };
 
     return { data: enriched, pagination };
@@ -242,14 +309,25 @@ export class AttendanceService {
 
   /**
    * 2. GET /api/attendance/[id]
-   * Return single authorized attendance record by ID.
    */
   static async getAttendanceById(id: string, caller: CurrentUserSession) {
-    const record = await prisma.attendance.findUnique({
-      where: { id },
+    if (caller.activeRole === "CLIENT") {
+      throw new AttendanceServiceError("Forbidden", 403);
+    }
+
+    const isAdmin = hasAdminAttendanceAccess(caller);
+    if (!isAdmin && !caller.employeeId) {
+      throw new AttendanceServiceError("Forbidden", 403);
+    }
+
+    // Scope non-admin query directly by employeeId to avoid 404 vs 403 enumeration oracle
+    const record = await prisma.attendance.findFirst({
+      where: isAdmin ? { id } : { id, employeeId: caller.employeeId },
       include: {
         employee: {
-          include: {
+          select: {
+            id: true,
+            employeeIdCode: true,
             user: {
               select: {
                 id: true,
@@ -266,17 +344,13 @@ export class AttendanceService {
     });
 
     if (!record) {
-      throw new AttendanceServiceError("Attendance record not found", 404);
+      throw new AttendanceServiceError(
+        isAdmin ? "Attendance record not found" : "Forbidden or attendance record not found",
+        isAdmin ? 404 : 403
+      );
     }
 
-    // IDOR protection
-    const isAdmin = hasAdminAttendanceAccess(caller);
-    if (!isAdmin && record.employeeId !== caller.employeeId) {
-      throw new AttendanceServiceError("Forbidden: You do not have permission to view this attendance record", 403);
-    }
-
-    // Fetch related status events for this day
-    const { startOfDay, endOfDay } = getISTDayRange(record.date);
+    const { startOfDay, endOfDay, dateKey } = getISTDayRange(record.punchIn || record.date);
     const statusEvents = await prisma.employeeStatusEvent.findMany({
       where: {
         employeeId: record.employeeId,
@@ -285,14 +359,10 @@ export class AttendanceService {
       orderBy: { startedAt: "asc" },
     });
 
-    let breakMinutes = 0;
-    const now = new Date();
-    statusEvents
-      .filter((e) => e.statusType !== "WORKING")
-      .forEach((b) => {
-        const end = b.endedAt || (record.punchOut || now);
-        breakMinutes += Math.max(0, Math.floor((end.getTime() - b.startedAt.getTime()) / 60000));
-      });
+    const breakEvents = statusEvents.filter((e) => e.statusType !== "WORKING");
+    const calc = calculateNetWorkAndBreakMinutes(record.punchIn, record.punchOut || new Date(), breakEvents);
+    const totalMinutes = record.punchOut ? record.totalMinutes ?? calc.netWorkMinutes : calc.netWorkMinutes;
+    const isLate = record.punchIn ? isLateArrival(record.punchIn) : false;
 
     return {
       id: record.id,
@@ -303,16 +373,17 @@ export class AttendanceService {
       department: record.employee.user.department,
       designation: record.employee.user.designation,
       avatarUrl: record.employee.user.avatarUrl,
-      date: getISTDateString(record.date),
+      date: dateKey,
       rawDate: record.date,
       punchIn: record.punchIn ? formatTimeIST(record.punchIn) : null,
       punchOut: record.punchOut ? formatTimeIST(record.punchOut) : null,
       rawPunchIn: record.punchIn,
       rawPunchOut: record.punchOut,
-      status: record.status,
-      isLate: record.punchIn ? isLateArrival(record.punchIn) : false,
-      totalMinutes: record.totalMinutes || 0,
-      breakMinutes,
+      status: isLate && (record.status === "PRESENT" || record.status === "COMPLETED") ? "LATE" : record.status,
+      isLate,
+      totalMinutes,
+      breakMinutes: calc.breakMinutes,
+      workHours: `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`,
       punchOutReason: record.punchOutReason,
       punchOutRequestStatus: record.punchOutRequestStatus,
       statusEvents,
@@ -320,125 +391,96 @@ export class AttendanceService {
   }
 
   /**
-   * 3. GET /api/attendance/summary
-   * Return high-level summary KPIs for a given day (defaults to today).
+   * 3. GET /api/attendance/summary (STRICT ADMIN-ONLY)
    */
   static async getAttendanceSummary(dateInput?: string, caller?: CurrentUserSession) {
+    if (!caller || !hasAdminAttendanceAccess(caller)) {
+      throw new AttendanceServiceError("Forbidden: Admin attendance access required", 403);
+    }
+
     const targetDate = dateInput || getISTDateString();
     const { startOfDay, endOfDay } = getISTDayRange(targetDate);
 
-    // Fetch active employees
     const activeEmployees = await prisma.employee.findMany({
-      where: { status: "ACTIVE" },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            department: true,
-            designation: true,
-          },
-        },
+      where: { status: "ACTIVE", user: { isActive: true } },
+      select: {
+        id: true,
+        employeeIdCode: true,
+        user: { select: { id: true, name: true, department: true, designation: true } },
       },
     });
 
+    const activeEmpIds = new Set(activeEmployees.map((e) => e.id));
     const totalExpected = activeEmployees.length;
 
-    // Fetch attendances for that day
-    const attendances = await prisma.attendance.findMany({
-      where: {
-        date: { gte: startOfDay, lte: endOfDay },
-      },
-      include: {
-        employee: {
-          include: {
-            user: { select: { department: true, name: true } },
-          },
+    const [attendances, approvedLeaves] = await Promise.all([
+      prisma.attendance.findMany({
+        where: {
+          date: { gte: startOfDay, lte: endOfDay },
+          employeeId: { in: Array.from(activeEmpIds) },
         },
-      },
-    });
+        include: {
+          employee: { select: { id: true, user: { select: { department: true, name: true } } } },
+        },
+        orderBy: { punchIn: "asc" },
+      }),
+      prisma.leaveRequest.findMany({
+        where: {
+          status: "APPROVED",
+          employeeId: { in: Array.from(activeEmpIds) },
+          startDate: { lte: endOfDay },
+          endDate: { gte: startOfDay },
+        },
+        select: { employeeId: true },
+      }),
+    ]);
 
-    // Fetch approved leaves on this day
-    const approvedLeaves = await prisma.leaveRequest.findMany({
-      where: {
-        status: "APPROVED",
-        startDate: { lte: endOfDay },
-        endDate: { gte: startOfDay },
-      },
-      include: { employee: true },
-    });
-
-    const presentEmployeeIds = new Set(attendances.map((a) => a.employeeId));
+    // Deduplicate per employee so metrics never exceed 100%
+    const seenPresent = new Set<string>();
     const onLeaveEmployeeIds = new Set(approvedLeaves.map((l) => l.employeeId));
-
-    let lateCount = 0;
-    let incompleteCheckoutCount = 0;
 
     const presentEmployees: any[] = [];
     const lateEmployees: any[] = [];
     const incompleteEmployees: any[] = [];
 
     for (const a of attendances) {
+      if (seenPresent.has(a.employeeId)) continue;
+      seenPresent.add(a.employeeId);
+
       const empName = a.employee?.user?.name || "Employee";
       const empDept = a.employee?.user?.department || "General";
       const punchInStr = a.punchIn ? formatTimeIST(a.punchIn) : "--:--";
+      const item = { id: a.employeeId, name: empName, department: empDept, punchIn: punchInStr };
 
-      presentEmployees.push({
-        id: a.employeeId,
-        name: empName,
-        department: empDept,
-        punchIn: punchInStr,
-      });
-
-      if (a.punchIn && isLateArrival(a.punchIn)) {
-        lateCount++;
-        lateEmployees.push({
-          id: a.employeeId,
-          name: empName,
-          department: empDept,
-          punchIn: punchInStr,
-        });
-      }
-      if (!a.punchOut) {
-        incompleteCheckoutCount++;
-        incompleteEmployees.push({
-          id: a.employeeId,
-          name: empName,
-          department: empDept,
-          punchIn: punchInStr,
-        });
-      }
+      presentEmployees.push(item);
+      if (a.punchIn && isLateArrival(a.punchIn)) lateEmployees.push(item);
+      if (!a.punchOut) incompleteEmployees.push(item);
     }
 
-    const presentCount = presentEmployeeIds.size;
-    const onLeaveCount = onLeaveEmployeeIds.size;
+    const absentEmployees = activeEmployees
+      .filter((emp) => !seenPresent.has(emp.id) && !onLeaveEmployeeIds.has(emp.id))
+      .map((emp) => ({
+        id: emp.id,
+        code: emp.employeeIdCode,
+        name: emp.user.name,
+        department: emp.user.department,
+        designation: emp.user.designation,
+      }));
 
-    // Absent: expected employees who are neither present nor on approved leave
-    let absentCount = 0;
-    const absentEmployees: any[] = [];
-
-    for (const emp of activeEmployees) {
-      if (!presentEmployeeIds.has(emp.id) && !onLeaveEmployeeIds.has(emp.id)) {
-        absentCount++;
-        absentEmployees.push({
-          id: emp.id,
-          code: emp.employeeIdCode,
-          name: emp.user.name,
-          department: emp.user.department,
-          designation: emp.user.designation,
-        });
-      }
-    }
+    const presentCount = seenPresent.size;
+    // Exclude employees who came to work despite an approved leave from onLeave count overlap
+    const effectiveOnLeave = Array.from(onLeaveEmployeeIds).filter((id) => !seenPresent.has(id)).length;
 
     return {
       date: targetDate,
       totalExpected,
       present: presentCount,
-      absent: absentCount,
-      onLeave: onLeaveCount,
-      late: lateCount,
-      incompleteCheckout: incompleteCheckoutCount,
-      attendanceRatePercentage: totalExpected > 0 ? Math.round((presentCount / totalExpected) * 100) : 0,
+      absent: absentEmployees.length,
+      onLeave: effectiveOnLeave,
+      late: lateEmployees.length,
+      incompleteCheckout: incompleteEmployees.length,
+      attendanceRatePercentage:
+        totalExpected > 0 ? Math.min(100, Math.round((presentCount / totalExpected) * 100)) : 0,
       presentEmployees,
       absentEmployees,
       lateEmployees,
@@ -448,14 +490,18 @@ export class AttendanceService {
 
   /**
    * 4. GET /api/attendance/employees/[id]
-   * Return attendance history for an individual employee.
    */
   static async getEmployeeHistory(
     employeeIdentifier: string,
     query: { startDate?: string; endDate?: string; page?: number; limit?: number },
     caller: CurrentUserSession
   ) {
-    // Resolve employee by UUID or employeeIdCode
+    if (caller.activeRole === "CLIENT") {
+      throw new AttendanceServiceError("Forbidden", 403);
+    }
+
+    const isAdmin = hasAdminAttendanceAccess(caller);
+
     const employee = await prisma.employee.findFirst({
       where: {
         OR: [
@@ -464,32 +510,22 @@ export class AttendanceService {
           { userId: employeeIdentifier },
         ],
       },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            department: true,
-            designation: true,
-            avatarUrl: true,
-          },
-        },
-      },
+      select: { id: true, userId: true },
     });
 
-    if (!employee) {
+    if (!isAdmin) {
+      if (!employee || (caller.employeeId !== employee.id && caller.id !== employee.userId)) {
+        throw new AttendanceServiceError(
+          "Forbidden: You cannot view attendance history of another employee",
+          403
+        );
+      }
+    } else if (!employee) {
       throw new AttendanceServiceError("Employee profile not found", 404);
     }
 
-    // RBAC: Caller must be admin or the employee themself
-    const isAdmin = hasAdminAttendanceAccess(caller);
-    if (!isAdmin && caller.employeeId !== employee.id) {
-      throw new AttendanceServiceError("Forbidden: You cannot view attendance history of another employee", 403);
-    }
-
-    const page = query.page || 1;
-    const limit = query.limit || 20;
+    const page = Math.max(1, query.page || 1);
+    const limit = Math.min(100, Math.max(1, query.limit || 20));
 
     return this.listAttendance(
       {
@@ -507,9 +543,12 @@ export class AttendanceService {
 
   /**
    * 5. GET /api/attendance/monthly
-   * Return month-wise counts, employee metrics, and department breakdowns.
    */
   static async getMonthlyReport(query: MonthlyQuery, caller: CurrentUserSession) {
+    if (caller.activeRole === "CLIENT") {
+      throw new AttendanceServiceError("Forbidden", 403);
+    }
+
     const isAdmin = hasAdminAttendanceAccess(caller);
 
     let targetEmployeeId = query.employeeId;
@@ -525,95 +564,80 @@ export class AttendanceService {
 
     const { startOfMonth, endOfMonth, totalDays } = getISTMonthRange(query.year, query.month);
 
+    const employees = await prisma.employee.findMany({
+      where: {
+        status: "ACTIVE",
+        user: { isActive: true },
+        ...(targetEmployeeId && targetEmployeeId !== "ALL" ? { id: targetEmployeeId } : {}),
+        ...(query.departmentId && isAdmin ? { user: { department: query.departmentId } } : {}),
+      },
+      select: {
+        id: true,
+        employeeIdCode: true,
+        user: { select: { id: true, name: true, email: true, department: true, designation: true } },
+      },
+    });
+
+    const empIds = employees.map((e) => e.id);
+
     const where: any = {
       date: { gte: startOfMonth, lte: endOfMonth },
+      employeeId: { in: empIds },
     };
-
-    if (targetEmployeeId && targetEmployeeId !== "ALL") {
-      where.employeeId = targetEmployeeId;
-    }
-
-    if (query.departmentId) {
-      where.employee = {
-        user: { department: query.departmentId },
-      };
-    }
-
     if (query.status && query.status !== "ALL") {
       where.status = query.status;
     }
 
-    const [attendances, approvedLeaves, holidays, employees] = await Promise.all([
-      prisma.attendance.findMany({
-        where,
-        include: {
-          employee: {
+    const [attendances, approvedLeaves, holidays] = await Promise.all([
+      empIds.length > 0
+        ? prisma.attendance.findMany({
+            where,
             include: {
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  department: true,
-                  designation: true,
-                },
-              },
+              employee: { select: { id: true, user: { select: { department: true, name: true } } } },
             },
-          },
-        },
-        orderBy: { date: "asc" },
-      }),
-      prisma.leaveRequest.findMany({
-        where: {
-          status: "APPROVED",
-          startDate: { lte: endOfMonth },
-          endDate: { gte: startOfMonth },
-          ...(targetEmployeeId && targetEmployeeId !== "ALL" ? { employeeId: targetEmployeeId } : {}),
-        },
-      }),
+            orderBy: { date: "asc" },
+          })
+        : Promise.resolve([]),
+      empIds.length > 0
+        ? prisma.leaveRequest.findMany({
+            where: {
+              status: "APPROVED",
+              employeeId: { in: empIds },
+              startDate: { lte: endOfMonth },
+              endDate: { gte: startOfMonth },
+            },
+          })
+        : Promise.resolve([]),
       prisma.companyHoliday.findMany({
-        where: {
-          date: { gte: startOfMonth, lte: endOfMonth },
-        },
-      }),
-      prisma.employee.findMany({
-        where: {
-          status: "ACTIVE",
-          ...(targetEmployeeId && targetEmployeeId !== "ALL" ? { id: targetEmployeeId } : {}),
-          ...(query.departmentId ? { user: { department: query.departmentId } } : {}),
-        },
-        include: { user: true },
+        where: { date: { gte: startOfMonth, lte: endOfMonth } },
       }),
     ]);
 
-    // Aggregate monthly statistics
-    let totalPresentDays = 0;
-    let totalLateArrivals = 0;
-    let totalWorkMinutes = 0;
+    const deptMap = new Map<
+      string,
+      { present: number; late: number; totalMinutes: number; employees: Set<string> }
+    >();
+    const empMap = new Map<
+      string,
+      {
+        id: string;
+        code: string;
+        name: string;
+        department: string;
+        presentDates: Set<string>;
+        lateDays: number;
+        leaveDays: number;
+        totalMinutes: number;
+      }
+    >();
 
-    // Per department aggregation
-    const deptMap = new Map<string, { present: number; late: number; totalMinutes: number; employees: Set<string> }>();
-
-    // Per employee aggregation
-    const empMap = new Map<string, {
-      id: string;
-      code: string;
-      name: string;
-      department: string;
-      presentDays: number;
-      lateDays: number;
-      leaveDays: number;
-      totalMinutes: number;
-    }>();
-
-    // Initialize all matching employees
     for (const emp of employees) {
       empMap.set(emp.id, {
         id: emp.id,
         code: emp.employeeIdCode,
         name: emp.user.name,
         department: emp.user.department,
-        presentDays: 0,
+        presentDates: new Set(),
         lateDays: 0,
         leaveDays: 0,
         totalMinutes: 0,
@@ -625,32 +649,48 @@ export class AttendanceService {
       deptMap.get(emp.user.department)!.employees.add(emp.id);
     }
 
-    for (const att of attendances) {
-      totalPresentDays++;
-      totalWorkMinutes += att.totalMinutes || 0;
-      const isLate = att.punchIn ? isLateArrival(att.punchIn) : false;
-      if (isLate) totalLateArrivals++;
+    let totalPresentDays = 0;
+    let totalLateArrivals = 0;
+    let totalWorkMinutes = 0;
 
+    for (const att of attendances) {
+      if (att.status === "ABSENT" || att.status === "ON_LEAVE") continue;
       const empEntry = empMap.get(att.employeeId);
-      if (empEntry) {
-        empEntry.presentDays++;
-        empEntry.totalMinutes += att.totalMinutes || 0;
-        if (isLate) empEntry.lateDays++;
+      if (!empEntry) continue;
+
+      const dayKey = att.dateKey || getISTDateString(att.punchIn || att.date);
+      const isFirstForDay = !empEntry.presentDates.has(dayKey);
+      empEntry.presentDates.add(dayKey);
+
+      const mins = att.totalMinutes || 0;
+      totalWorkMinutes += mins;
+      empEntry.totalMinutes += mins;
+
+      const isLate = att.punchIn ? isLateArrival(att.punchIn) : false;
+      if (isFirstForDay) {
+        totalPresentDays++;
+        if (isLate) {
+          totalLateArrivals++;
+          empEntry.lateDays++;
+        }
       }
 
       const dept = att.employee.user.department;
       if (deptMap.has(dept)) {
         const d = deptMap.get(dept)!;
-        d.present++;
-        d.totalMinutes += att.totalMinutes || 0;
-        if (isLate) d.late++;
+        if (isFirstForDay) {
+          d.present++;
+          if (isLate) d.late++;
+        }
+        d.totalMinutes += mins;
       }
     }
 
+    // Clamp multi-month leaves strictly to the queried month boundaries
     for (const l of approvedLeaves) {
       const empEntry = empMap.get(l.employeeId);
       if (empEntry) {
-        empEntry.leaveDays += l.days;
+        empEntry.leaveDays += calculateOverlapDays(l.startDate, l.endDate, startOfMonth, endOfMonth, l.days);
       }
     }
 
@@ -663,14 +703,24 @@ export class AttendanceService {
     }));
 
     const employeeSummaries = Array.from(empMap.values()).map((e) => ({
-      ...e,
+      id: e.id,
+      code: e.code,
+      name: e.name,
+      department: e.department,
+      presentDays: e.presentDates.size,
+      lateDays: e.lateDays,
+      leaveDays: Math.round(e.leaveDays * 10) / 10,
+      totalMinutes: e.totalMinutes,
       totalHours: `${Math.floor(e.totalMinutes / 60)}h ${e.totalMinutes % 60}m`,
     }));
 
     return {
       year: query.year,
       month: query.month,
-      monthName: new Date(query.year, query.month - 1, 1).toLocaleString("en-US", { month: "long" }),
+      monthName: new Date(Date.UTC(query.year, query.month - 1, 1)).toLocaleString("en-US", {
+        month: "long",
+        timeZone: "UTC",
+      }),
       totalDays,
       holidaysCount: holidays.length,
       overallSummary: {
@@ -679,7 +729,7 @@ export class AttendanceService {
         totalLateArrivals,
         totalHoursWorked: Math.round((totalWorkMinutes / 60) * 10) / 10,
         averageHoursPerRecord:
-          attendances.length > 0 ? Math.round((totalWorkMinutes / attendances.length / 60) * 10) / 10 : 0,
+          totalPresentDays > 0 ? Math.round((totalWorkMinutes / totalPresentDays / 60) * 10) / 10 : 0,
       },
       departmentBreakdown,
       employeeSummaries,
@@ -687,186 +737,203 @@ export class AttendanceService {
   }
 
   /**
-   * 6. POST /api/attendance/check-in
-   * Record punch-in with device verification, duplicate check, and transaction safety.
+   * 6. Canonical Check-In (server timestamp only; enforced unique per IST day via @@unique([employeeId, dateKey]))
    */
-  static async checkIn(caller: CurrentUserSession, input: CheckInInput) {
-    if (!caller.employeeId) {
-      throw new AttendanceServiceError("Forbidden: Current user is not linked to an employee profile", 403);
+  static async checkIn(caller: CurrentUserSession, input: CheckInInput = {}) {
+    if (caller.activeRole === "CLIENT") {
+      throw new AttendanceServiceError("Forbidden", 403);
     }
 
-    const employee = await prisma.employee.findUnique({
-      where: { id: caller.employeeId },
-      include: { user: true },
+    const employee = await prisma.employee.findFirst({
+      where: caller.employeeId ? { id: caller.employeeId } : { userId: caller.id },
+      select: { id: true, user: { select: { name: true } } },
     });
 
     if (!employee) {
-      throw new AttendanceServiceError("Employee profile not found", 404);
+      throw new AttendanceServiceError("Forbidden: Current user is not linked to an employee profile", 403);
     }
 
-    // Clean up any forgotten punch-outs from earlier days
     await closeDanglingPreviousShifts(employee.id);
 
     const now = new Date();
-    const logDate = input.dateOffsetDays
-      ? new Date(now.getTime() - 86400000 * input.dateOffsetDays)
-      : now;
+    const { startOfDay, endOfDay, dateKey } = getISTDayRange(now);
 
-    const { startOfDay, endOfDay } = getISTDayRange(logDate);
-
-    // Duplicate check for target day
     const existing = await prisma.attendance.findFirst({
       where: {
         employeeId: employee.id,
-        date: { gte: startOfDay, lte: endOfDay },
+        OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }],
       },
     });
 
     if (existing) {
-      throw new AttendanceServiceError("Already punched in today", 400, {
+      throw new AttendanceServiceError("Already punched in today", 409, {
         existingRecordId: existing.id,
         punchIn: existing.punchIn,
       });
     }
 
-    const isLate = isLateArrival(logDate);
+    const isLate = isLateArrival(now);
 
-    // Execute atomic creation
-    const [attendance] = await prisma.$transaction([
-      prisma.attendance.create({
-        data: {
-          employeeId: employee.id,
-          date: logDate,
-          punchIn: logDate,
-          status: isLate ? "LATE" : "PRESENT",
-          totalMinutes: 0,
-        },
-      }),
-      prisma.employeeStatusEvent.create({
-        data: {
-          employeeId: employee.id,
-          statusType: "WORKING",
-          startedAt: logDate,
-          notes: input.notes || "Punched in for work",
-        },
-      }),
-    ]);
-
-    // Dispatch notification asynchronously
+    let attendance;
     try {
-      const timeFormatted = formatToIST(logDate);
-      const empName = employee.user?.name || "An employee";
-      notifyAdmins({
-        title: isLate ? `⚠️ Late Punch-In: ${empName}` : `🟢 Punch-In: ${empName}`,
-        message: `${empName} punched in at ${timeFormatted}.${isLate ? " (Recorded as Late Arrival)" : ""}`,
-        linkUrl: "/attendance",
-        type: "PUNCH_IN",
-        metadata: {
-          employeeId: employee.id,
-          employeeName: empName,
-          time: timeFormatted,
-          isLate,
-        },
-      }).catch((err) => {
-        console.warn("[AttendanceService] Notification dispatch warning:", err);
-      });
-    } catch (err) {
-      console.warn("[AttendanceService] Notification error:", err);
+      [attendance] = await prisma.$transaction([
+        prisma.attendance.create({
+          data: {
+            employeeId: employee.id,
+            date: now,
+            dateKey,
+            punchIn: now,
+            status: isLate ? "LATE" : "PRESENT",
+            totalMinutes: 0,
+          },
+        }),
+        prisma.employeeStatusEvent.create({
+          data: {
+            employeeId: employee.id,
+            statusType: "WORKING",
+            startedAt: now,
+            notes: input.notes || "Punched in for work",
+          },
+        }),
+      ]);
+    } catch (err: any) {
+      if (err?.code === "P2002") {
+        throw new AttendanceServiceError("Already punched in today", 409);
+      }
+      throw err;
     }
+
+    const timeFormatted = formatToIST(now);
+    const empName = employee.user?.name || "An employee";
+    notifyAdmins({
+      title: isLate ? `Late Punch-In: ${empName}` : `Punch-In: ${empName}`,
+      message: `${empName} punched in at ${timeFormatted}.${isLate ? " (Late Arrival)" : ""}`,
+      linkUrl: "/attendance",
+      type: "PUNCH_IN",
+      metadata: { employeeId: employee.id, employeeName: empName, time: timeFormatted, isLate },
+    }).catch(() => {});
 
     return {
       id: attendance.id,
       employeeId: attendance.employeeId,
-      date: getISTDateString(attendance.date),
+      date: dateKey,
       punchIn: formatTimeIST(attendance.punchIn),
+      rawPunchIn: attendance.punchIn,
       status: attendance.status,
       isLate,
     };
   }
 
   /**
-   * 7. POST /api/attendance/check-out
-   * Record punch-out for employee's active shift today.
+   * 7. Canonical Check-Out (atomic punchOut: null guard, unified break deduction, clears stale PENDING request)
    */
-  static async checkOut(caller: CurrentUserSession, input: CheckOutInput) {
-    if (!caller.employeeId) {
+  static async checkOut(caller: CurrentUserSession, input: CheckOutInput = {}) {
+    if (caller.activeRole === "CLIENT") {
+      throw new AttendanceServiceError("Forbidden", 403);
+    }
+
+    const employee = await prisma.employee.findFirst({
+      where: caller.employeeId ? { id: caller.employeeId } : { userId: caller.id },
+      select: { id: true, user: { select: { name: true } } },
+    });
+
+    if (!employee) {
       throw new AttendanceServiceError("Forbidden: Current user is not linked to an employee profile", 403);
     }
 
-    const { startOfDay, endOfDay } = getISTDayRange();
+    const { startOfDay, endOfDay, dateKey } = getISTDayRange();
 
-    // Find active attendance today
     const attendance = await prisma.attendance.findFirst({
       where: {
-        employeeId: caller.employeeId,
-        date: { gte: startOfDay, lte: endOfDay },
+        employeeId: employee.id,
+        OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }],
       },
+      orderBy: { punchIn: "desc" },
     });
 
     if (!attendance) {
-      throw new AttendanceServiceError("No attendance check-in found for today. You must punch in first.", 400);
+      throw new AttendanceServiceError(
+        "No attendance check-in found for today. You must punch in first.",
+        400
+      );
     }
 
     if (attendance.punchOut) {
-      throw new AttendanceServiceError("Already punched out for today", 400, {
+      throw new AttendanceServiceError("Already punched out for today", 409, {
         punchOut: attendance.punchOut,
       });
     }
 
     const punchOutTime = new Date();
-    const punchInMs = new Date(attendance.punchIn).getTime();
-    const elapsedMinutes = Math.max(0, Math.floor((punchOutTime.getTime() - punchInMs) / 60000));
-
-    // Calculate break minutes today
     const breakEvents = await prisma.employeeStatusEvent.findMany({
       where: {
-        employeeId: caller.employeeId,
-        startedAt: { gte: startOfDay, lte: endOfDay },
+        employeeId: employee.id,
+        startedAt: { gte: startOfDay, lte: punchOutTime },
         statusType: { not: "WORKING" },
       },
+      select: { startedAt: true, endedAt: true },
     });
 
-    let breakMinutes = 0;
-    breakEvents.forEach((b) => {
-      const end = b.endedAt || punchOutTime;
-      breakMinutes += Math.max(0, Math.floor((end.getTime() - b.startedAt.getTime()) / 60000));
-    });
+    const { netWorkMinutes, breakMinutes } = calculateNetWorkAndBreakMinutes(
+      attendance.punchIn,
+      punchOutTime,
+      breakEvents
+    );
 
-    const allowedBreakMinutes = 55;
-    const excessBreakMinutes = Math.max(0, breakMinutes - allowedBreakMinutes);
-    const netWorkMinutes = Math.max(0, elapsedMinutes - excessBreakMinutes);
-
-    // Update in transaction
-    const [updated] = await prisma.$transaction([
-      prisma.attendance.update({
-        where: { id: attendance.id },
+    const result = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.attendance.updateMany({
+        where: { id: attendance.id, punchOut: null },
         data: {
           punchOut: punchOutTime,
           totalMinutes: netWorkMinutes,
+          status: attendance.status === "LATE" ? "LATE" : "COMPLETED",
           punchOutReason: input.reason || "Standard daily check-out",
+          ...(attendance.punchOutRequestStatus === "PENDING"
+            ? { punchOutRequestStatus: "SUPERSEDED" }
+            : {}),
         },
-      }),
-      prisma.employeeStatusEvent.updateMany({
+      });
+
+      if (claimed.count === 0) {
+        return null;
+      }
+
+      await tx.employeeStatusEvent.updateMany({
         where: {
-          employeeId: caller.employeeId,
+          employeeId: employee.id,
           endedAt: null,
-          startedAt: { gte: startOfDay, lte: endOfDay },
+          startedAt: { gte: startOfDay, lte: punchOutTime },
         },
-        data: {
-          endedAt: punchOutTime,
-        },
-      }),
-    ]);
+        data: { endedAt: punchOutTime },
+      });
+
+      return tx.attendance.findUnique({ where: { id: attendance.id } });
+    });
+
+    if (!result) {
+      throw new AttendanceServiceError("Already punched out for today", 409);
+    }
+
+    const empName = employee.user?.name || "An employee";
+    notifyAdmins({
+      title: `Punch-Out: ${empName}`,
+      message: `${empName} punched out at ${formatToIST(punchOutTime)} (${Math.floor(netWorkMinutes / 60)}h ${netWorkMinutes % 60}m net work).`,
+      linkUrl: "/attendance",
+      type: "PUNCH_OUT",
+      metadata: { employeeId: employee.id, netWorkMinutes },
+    }).catch(() => {});
 
     return {
-      id: updated.id,
-      employeeId: updated.employeeId,
-      date: getISTDateString(updated.date),
-      punchIn: formatTimeIST(updated.punchIn),
-      punchOut: formatTimeIST(updated.punchOut),
-      totalMinutes: updated.totalMinutes,
-      workHours: `${Math.floor((updated.totalMinutes || 0) / 60)}h ${(updated.totalMinutes || 0) % 60}m`,
-      punchOutReason: updated.punchOutReason,
+      id: result.id,
+      employeeId: result.employeeId,
+      date: dateKey,
+      punchIn: formatTimeIST(result.punchIn),
+      punchOut: formatTimeIST(result.punchOut),
+      rawPunchOut: result.punchOut,
+      totalMinutes: result.totalMinutes,
+      breakMinutes,
+      workHours: `${Math.floor((result.totalMinutes || 0) / 60)}h ${(result.totalMinutes || 0) % 60}m`,
+      punchOutReason: result.punchOutReason,
     };
   }
 }

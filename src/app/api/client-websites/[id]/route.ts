@@ -1,29 +1,23 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
+import { requireRole } from "@/lib/auth";
+import { clientWebsiteUpdateSchema } from "@/lib/validations";
+import { logActivityEvent } from "@/lib/events";
 
-export async function GET(req: Request, { params }: { params: { id: string } }) {
+export async function GET(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const authRes = await requireRole(["OWNER", "SALES"], "client-websites");
+  if (authRes instanceof NextResponse) return authRes;
+
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-
-    if (!["OWNER", "SUB_ADMIN", "SALES"].includes(user.activeRole)) {
-      return NextResponse.json({ success: false, error: "Forbidden: Access restricted" }, { status: 403 });
-    }
-
+    const { id } = await context.params;
     const website = await prisma.clientWebsite.findUnique({
-      where: { id: params.id },
+      where: { id },
       include: {
         createdBy: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            designation: true,
-            activeRole: true,
-          },
+          select: { id: true, name: true, email: true, designation: true, activeRole: true },
         },
       },
     });
@@ -33,120 +27,102 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     }
 
     return NextResponse.json({ success: true, data: website });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, error: error?.message || "Failed to fetch record" }, { status: 500 });
+  } catch (error) {
+    console.error("GET /api/client-websites/[id] error:", error);
+    return NextResponse.json({ success: false, error: "Failed to fetch record" }, { status: 500 });
   }
 }
 
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const authRes = await requireRole(["OWNER", "SALES"], "client-websites");
+  if (authRes instanceof NextResponse) return authRes;
+
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    const { id } = await context.params;
+    const rawBody = await req.json().catch(() => null);
+    const parsed = clientWebsiteUpdateSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid update payload" },
+        { status: 400 }
+      );
     }
 
-    if (!["OWNER", "SUB_ADMIN", "SALES"].includes(user.activeRole)) {
-      return NextResponse.json({ success: false, error: "Forbidden: Access restricted" }, { status: 403 });
-    }
-
-    const body = await req.json();
-    const {
-      clientName,
-      mobileNumber,
-      dateOfDevelopment,
-      websiteLink,
-      websiteDetails,
-      price,
-      serverDate,
-      serverPrice,
-      status,
-    } = body;
-
-    const existing = await prisma.clientWebsite.findUnique({
-      where: { id: params.id },
-    });
-
+    const existing = await prisma.clientWebsite.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ success: false, error: "Record not found" }, { status: 404 });
     }
 
-    const updateData: any = {};
-    if (clientName !== undefined) updateData.clientName = clientName.trim();
-    if (mobileNumber !== undefined) {
-      const cleanMobile = mobileNumber.replace(/\D/g, "");
-      if (cleanMobile.length !== 10) {
-        return NextResponse.json({ success: false, error: "Mobile number must be exactly 10 digits" }, { status: 400 });
-      }
-      updateData.mobileNumber = cleanMobile;
+    // Horizontal IDOR fix: SALES may only modify records they created
+    if (authRes.activeRole === "SALES" && existing.createdById !== authRes.id) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You can only edit website records you created" },
+        { status: 403 }
+      );
     }
-    if (dateOfDevelopment !== undefined) {
-      updateData.dateOfDevelopment = dateOfDevelopment ? new Date(dateOfDevelopment) : null;
-    }
-    if (websiteLink !== undefined) updateData.websiteLink = websiteLink ? websiteLink.trim() : null;
-    if (websiteDetails !== undefined) updateData.websiteDetails = websiteDetails ? websiteDetails.trim() : null;
-    if (price !== undefined) updateData.price = typeof price === "number" ? price : parseFloat(price || "0") || 0;
-    if (serverDate !== undefined) {
-      updateData.serverDate = serverDate ? new Date(serverDate) : null;
-    }
-    if (serverPrice !== undefined) {
-      updateData.serverPrice = typeof serverPrice === "number" ? serverPrice : parseFloat(serverPrice || "0") || 0;
-    }
-    if (status !== undefined) updateData.status = status;
 
     const updated = await prisma.clientWebsite.update({
-      where: { id: params.id },
-      data: updateData,
+      where: { id: existing.id },
+      data: parsed.data,
       include: {
         createdBy: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            designation: true,
-            activeRole: true,
-          },
+          select: { id: true, name: true, email: true, designation: true, activeRole: true },
         },
       },
     });
 
+    await logActivityEvent({
+      eventType: "CLIENT_WEBSITE_UPDATED",
+      actorId: authRes.id,
+      entityType: "CLIENT_WEBSITE",
+      entityId: updated.id,
+      metadata: { fields: Object.keys(parsed.data) },
+    });
+
     return NextResponse.json({ success: true, data: updated });
-  } catch (error: any) {
-    console.error("Error updating client website:", error);
-    return NextResponse.json({ success: false, error: error?.message || "Failed to update record" }, { status: 500 });
+  } catch (error) {
+    console.error("PATCH /api/client-websites/[id] error:", error);
+    return NextResponse.json({ success: false, error: "Failed to update record" }, { status: 500 });
   }
 }
 
-export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const authRes = await requireRole(["OWNER", "SALES"], "client-websites");
+  if (authRes instanceof NextResponse) return authRes;
+
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-
-    if (!["OWNER", "SUB_ADMIN", "SALES"].includes(user.activeRole)) {
-      return NextResponse.json({ success: false, error: "Forbidden: Access restricted" }, { status: 403 });
-    }
-
-    const existing = await prisma.clientWebsite.findUnique({
-      where: { id: params.id },
-    });
-
+    const { id } = await context.params;
+    const existing = await prisma.clientWebsite.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ success: false, error: "Record not found" }, { status: 404 });
     }
 
-    // Sales can delete their own, Owner/Sub-Admin can delete any
-    if (user.activeRole === "SALES" && existing.createdById !== user.id) {
-      return NextResponse.json({ success: false, error: "Forbidden: You can only delete records you created" }, { status: 403 });
+    if (authRes.activeRole === "SALES" && existing.createdById !== authRes.id) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You can only delete records you created" },
+        { status: 403 }
+      );
     }
 
-    await prisma.clientWebsite.delete({
-      where: { id: params.id },
+    await prisma.clientWebsite.delete({ where: { id: existing.id } });
+
+    await logActivityEvent({
+      eventType: "CLIENT_WEBSITE_DELETED",
+      actorId: authRes.id,
+      entityType: "CLIENT_WEBSITE",
+      entityId: existing.id,
+      metadata: { clientName: existing.clientName },
     });
 
     return NextResponse.json({ success: true, message: "Deleted successfully" });
-  } catch (error: any) {
-    console.error("Error deleting client website:", error);
-    return NextResponse.json({ success: false, error: error?.message || "Failed to delete record" }, { status: 500 });
+  } catch (error) {
+    console.error("DELETE /api/client-websites/[id] error:", error);
+    return NextResponse.json({ success: false, error: "Failed to delete record" }, { status: 500 });
   }
 }

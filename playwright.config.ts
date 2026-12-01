@@ -1,26 +1,27 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig, devices } from "@playwright/test";
+
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:3040";
 
 export default defineConfig({
-  testDir: './tests/e2e',
+  testDir: "./tests/e2e",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: 1, // Use 1 worker to avoid SQLite database lock issues
-  reporter: 'html',
+  workers: 1, // Single worker to prevent SQLite write contention during E2E
+  reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: 'http://localhost/ess-os', // hitting Nginx directly
-    trace: 'on-first-retry',
+    baseURL: BASE_URL,
+    trace: "on-first-retry",
   },
   projects: [
     {
-      name: 'setup',
+      name: "setup",
       testMatch: /global\.setup\.ts/,
     },
     {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
-      dependencies: ['setup'],
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"] },
+      dependencies: ["setup"],
     },
   ],
-  // webServer block removed to use existing Nginx container
 });

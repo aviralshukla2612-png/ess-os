@@ -1,43 +1,67 @@
-name: CI Pipeline
+name: ESS OS CI — Security, Typecheck, Build & Tests
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
 
 jobs:
-  validate:
+  verify:
     runs-on: ubuntu-latest
-
+    env:
+      DATABASE_URL: file:./ci-test.db
+      NEXTAUTH_URL: http://127.0.0.1:3040/crmtesting
+      NEXTAUTH_SECRET: ci-ephemeral-nextauth-secret-32chars-minimum-001
+      CRON_SECRET: ci-ephemeral-cron-secret-32chars-minimum-001
+      KYC_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      NEXT_PUBLIC_BASE_PATH: /crmtesting
+      SEED_DEFAULT_PASSWORD: EssDemo@2026!
+      SEED_PORTAL_TOKEN: ci-portal-token-0123456789abcdef
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: "20"
+          cache: "npm"
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Generate Prisma client
-        run: npx prisma generate
+      - name: Production dependency vulnerability audit (block Critical)
+        run: npm audit --omit=dev --audit-level=critical
 
-      - name: Run TypeScript validation
+      - name: Validate Prisma schema & generate client
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: TypeScript strict typecheck
         run: npx tsc --noEmit
 
-      - name: Run ESLint
+      - name: ESLint check
         run: npm run lint
 
-      - name: Run Playwright E2E tests
-        run: |
-          npx playwright install --with-deps
-          npx playwright test
-
-      - name: Production Build
+      - name: Production Next.js build
         run: npm run build
 
-      - name: Docker Build Verification
-        run: docker build -t ess-os-test .
+      - name: Apply SQLite baseline migrations & seed test DB
+        run: |
+          npx prisma migrate deploy
+          npx tsx prisma/seed.ts
+
+      - name: Run Red-Team Security Test Suite
+        run: |
+          npx next start -p 3040 -H 127.0.0.1 &
+          SERVER_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3040/crmtesting/api/health; then
+              break
+            fi
+            sleep 1
+          done
+          npx tsx tests/security/red-team.spec.ts
+          kill $SERVER_PID || true

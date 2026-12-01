@@ -1,7 +1,7 @@
 export default function GlobalLoading() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-[#090E18]">
-      <div className="h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-indigo-600 dark:border-slate-700 dark:border-t-indigo-400"></div>
+    <div className="flex min-h-screen items-center justify-center bg-zinc-50 dark:bg-[#111113]">
+      <div className="h-8 w-8 animate-spin rounded-full border-4 border-zinc-200 border-t-blue-600 dark:border-zinc-700 dark:border-t-blue-400"></div>
     </div>
   );
 }

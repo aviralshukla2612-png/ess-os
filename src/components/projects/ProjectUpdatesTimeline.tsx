@@ -2,7 +2,6 @@
 
 import React from "react";
 import {
-  Sparkles,
   CheckCircle2,
   AlertTriangle,
   AlertOctagon,
@@ -97,21 +96,21 @@ export function ProjectUpdatesTimeline({
   };
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-6">
+    <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-xs space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 dark:border-zinc-800 pb-4">
         <div>
-          <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-indigo-500" />
+          <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-blue-500" />
             <span>Daily Progress Timeline</span>
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
             Chronological log of work completed, changelog notes, and blockers reported by the team.
           </p>
         </div>
         <button
           onClick={onOpenPostModal}
-          className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs transition-all flex items-center gap-1.5 self-start sm:self-auto"
+          className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs shadow-xs transition-all flex items-center gap-1.5 self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
           <span>Post Daily Update</span>
@@ -120,48 +119,48 @@ export function ProjectUpdatesTimeline({
 
       {/* Updates Feed */}
       {updates.length === 0 ? (
-        <div className="p-12 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
-          <div className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto text-slate-400">
+        <div className="p-12 text-center text-xs text-zinc-400 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-lg space-y-3">
+          <div className="w-10 h-10 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center mx-auto text-zinc-400">
             <Clock className="w-5 h-5" />
           </div>
           <p>No daily progress reports posted yet for this project workspace.</p>
           <button
             onClick={onOpenPostModal}
-            className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline inline-flex items-center gap-1"
+            className="text-blue-600 dark:text-blue-400 font-bold hover:underline inline-flex items-center gap-1"
           >
             <Plus className="w-3.5 h-3.5" /> Post today's progress
           </button>
         </div>
       ) : (
-        <div className="relative pl-6 space-y-6 before:absolute before:left-2.5 before:top-3 before:bottom-3 before:w-0.5 before:bg-slate-200 dark:before:bg-slate-800">
+        <div className="relative pl-6 space-y-6 before:absolute before:left-2.5 before:top-3 before:bottom-3 before:w-0.5 before:bg-zinc-200 dark:before:bg-zinc-800">
           {updates.map((update) => {
             const healthBadge = getHealthBadge(update.healthStatus);
 
             return (
               <div key={update.id} className="relative group">
                 {/* Timeline Pin Dot */}
-                <div className="absolute -left-6 top-3 w-5 h-5 rounded-full bg-white dark:bg-slate-900 border-2 border-indigo-500 flex items-center justify-center -translate-x-1/2">
-                  <div className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
+                <div className="absolute -left-6 top-3 w-5 h-5 rounded-full bg-white dark:bg-zinc-900 border-2 border-blue-500 flex items-center justify-center -translate-x-1/2">
+                  <div className="w-1.5 h-1.5 rounded-full bg-blue-500" />
                 </div>
 
                 {/* Card */}
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100/70 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 shadow-xs transition-all space-y-3">
+                <div className="p-5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700/60 shadow-xs transition-all space-y-3">
                   {/* Top Bar: Author, Role & Health */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-700/50 pb-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-200 dark:border-zinc-700/50 pb-3">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold text-xs shrink-0">
+                      <div className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-xs shrink-0">
                         {update.author.name ? update.author.name.charAt(0).toUpperCase() : "U"}
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-xs text-slate-900 dark:text-slate-100">
+                          <span className="font-semibold text-xs text-zinc-900 dark:text-zinc-100">
                             {update.author.name}
                           </span>
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-700/70 font-semibold text-slate-700 dark:text-slate-300">
-                            👤 {update.author.roleInProject || update.author.designation || "Contributor"}
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-200/70 dark:bg-zinc-700/70 font-semibold text-zinc-700 dark:text-zinc-300">
+                            {update.author.roleInProject || update.author.designation || "Contributor"}
                           </span>
                         </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-1 font-mono">
+                        <div className="text-[10px] text-zinc-400 mt-0.5 flex items-center gap-1 font-mono">
                           <Clock className="w-3 h-3" />
                           <span>{formatRelativeTime(update.createdAt)}</span>
                         </div>
@@ -180,10 +179,10 @@ export function ProjectUpdatesTimeline({
 
                   {/* Title & Detailed Notes */}
                   <div className="space-y-1.5">
-                    <h4 className="font-extrabold text-xs text-slate-900 dark:text-slate-100">
+                    <h4 className="font-semibold text-xs text-zinc-900 dark:text-zinc-100">
                       {update.title}
                     </h4>
-                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap font-medium">
+                    <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap font-medium">
                       {update.content}
                     </p>
                   </div>

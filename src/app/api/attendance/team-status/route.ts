@@ -1,112 +1,106 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { parsePaginationParams } from "@/lib/validations";
 
-export async function GET() {
+export async function GET(req: Request) {
   const authRes = await requireRole(["OWNER"], "attendance");
   if (authRes instanceof NextResponse) return authRes;
 
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { page, limit, skip } = parsePaginationParams(req.url, 50, 100);
+    const { startOfDay, endOfDay, dateKey } = getISTDayRange();
+    const nowMs = Date.now();
 
-    const employees = await prisma.employee.findMany({
-      include: {
-        user: true,
-        attendances: {
-          where: { date: { gte: today } }
-        },
-        statusEvents: {
-          where: { 
-            endedAt: null, 
+    const where = { status: "ACTIVE", user: { isActive: true } };
+
+    const [total, employees] = await Promise.all([
+      prisma.employee.count({ where }),
+      prisma.employee.findMany({
+        where,
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          employeeIdCode: true,
+          user: {
+            select: { id: true, name: true, email: true, department: true, designation: true, avatarUrl: true },
           },
-          orderBy: { startedAt: "desc" },
-          take: 1
+          attendances: {
+            where: { OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }] },
+            orderBy: { punchIn: "desc" },
+            take: 1,
+          },
+          statusEvents: {
+            where: { endedAt: null, startedAt: { gte: startOfDay, lte: endOfDay } },
+            orderBy: { startedAt: "desc" },
+            take: 1,
+          },
+          workSessions: {
+            where: { endedAt: null, startedAt: { gte: startOfDay, lte: endOfDay } },
+            include: { project: { select: { name: true } } },
+            orderBy: { startedAt: "desc" },
+            take: 1,
+          },
         },
-        workSessions: {
-          where: { endedAt: null },
-          include: { project: true, task: true },
-          orderBy: { startedAt: "desc" },
-          take: 1
+        orderBy: { user: { name: "asc" } },
+      }),
+    ]);
+
+    const teamStatus = employees.map((emp) => {
+      const todayAttendance = emp.attendances[0];
+      const activeEvent = emp.statusEvents[0];
+      const activeSession = emp.workSessions[0];
+
+      let status = "OFFLINE";
+      let breakReason = "";
+      let activeDuration = "";
+      let projectName = "";
+
+      if (todayAttendance?.punchOut) {
+        status = "SHIFT_COMPLETED";
+        const mins = todayAttendance.totalMinutes || 0;
+        activeDuration = `${Math.floor(mins / 60)}h ${mins % 60}m`;
+      } else if (todayAttendance && !todayAttendance.punchOut) {
+        if (activeEvent && activeEvent.statusType !== "WORKING") {
+          status = "ON_BREAK";
+          breakReason = activeEvent.notes || activeEvent.statusType;
+          const elapsedMin = Math.max(0, Math.floor((nowMs - new Date(activeEvent.startedAt).getTime()) / 60_000));
+          activeDuration = `${Math.floor(elapsedMin / 60)}h ${elapsedMin % 60}m`;
+        } else {
+          status = "WORKING";
+          projectName = activeSession?.project?.name || "Active Shift";
+          const startRef = activeEvent?.startedAt || todayAttendance.punchIn;
+          const elapsedMin = Math.max(0, Math.floor((nowMs - new Date(startRef).getTime()) / 60_000));
+          activeDuration = `${Math.floor(elapsedMin / 60)}h ${elapsedMin % 60}m`;
         }
-      },
+      }
+
+      return {
+        id: emp.id,
+        employeeCode: emp.employeeIdCode,
+        name: emp.user.name,
+        email: emp.user.email,
+        department: emp.user.department,
+        designation: emp.user.designation || "Team Member",
+        avatar: emp.user.avatarUrl,
+        status,
+        breakReason,
+        project: projectName,
+        duration: activeDuration,
+        punchIn: todayAttendance?.punchIn || null,
+        punchOut: todayAttendance?.punchOut || null,
+      };
     });
 
-    const teamData = employees.map((emp) => {
-        // Use included relations instead of separate queries (Fixes N+1)
-        const activeBreak = emp.statusEvents?.find(e => e.statusType !== "WORKING") || null;
-        const workingEvent = emp.statusEvents?.find(e => e.statusType === "WORKING") || null;
-        const activeWork = emp.workSessions?.[0] || null;
-
-        // Determine status
-        let status = "WORKING";
-        let statusColor = "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800";
-        let task = "General Work";
-        let project = "Internal";
-        let duration = "Active";
-
-        if (activeBreak) {
-          status = activeBreak.statusType === "Lunch" || activeBreak.statusType === "LUNCH" ? "LUNCH" : "ON_BREAK";
-          statusColor = "bg-orange-50 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300 border-orange-200 dark:border-orange-800";
-          task = activeBreak.notes ? `Reason: ${activeBreak.notes}` : "On Break";
-          const startMs = new Date(activeBreak.startedAt).getTime();
-          const nowMs = Date.now();
-          const mins = Math.round((nowMs - startMs) / 60000);
-          duration = `${mins}m`;
-        } else if (activeWork || workingEvent) {
-          status = "WORKING";
-          if (activeWork?.project) project = activeWork.project.name;
-          if (activeWork?.task) task = `Task: ${activeWork.task.title}`;
-          else if (workingEvent?.notes) task = workingEvent.notes;
-
-          const startMs = new Date((activeWork || workingEvent)!.startedAt).getTime();
-          const nowMs = Date.now();
-          const hrs = Math.floor((nowMs - startMs) / 3600000);
-          const mins = Math.round(((nowMs - startMs) % 3600000) / 60000);
-          duration = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
-        } else {
-          // Check if they have an active open attendance today (punched in, not punched out)
-          const activeAttendance = emp.attendances?.find(a => !a.punchOut);
-          const completedShiftToday = emp.attendances?.some(a => a.punchOut);
-          
-          if (activeAttendance) {
-            status = "WORKING";
-            task = "Active Shift";
-            const startMs = new Date(activeAttendance.punchIn).getTime();
-            const nowMs = Date.now();
-            const hrs = Math.floor((nowMs - startMs) / 3600000);
-            const mins = Math.round(((nowMs - startMs) % 3600000) / 60000);
-            duration = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
-          } else if (completedShiftToday) {
-            status = "COMPLETED";
-            statusColor = "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800";
-            task = "Shift completed for today";
-            duration = "-";
-          } else {
-            status = "OFFLINE";
-            statusColor = "bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700";
-            task = "Not currently working";
-            duration = "-";
-          }
-        }
-
-        return {
-          id: emp.id,
-          name: emp.user.name,
-          designation: emp.skillsJson ? "Team Member" : "Employee",
-          status,
-          duration,
-          project,
-          task,
-          avatar: emp.user.avatarUrl || "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150",
-          statusColor,
-          helpWaiting: false,
-        };
-      });
-
-    return NextResponse.json({ success: true, data: teamData });
+    return NextResponse.json({
+      success: true,
+      data: teamStatus,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (error) {
-    console.error("Fetch Team Status Error:", error);
-    return NextResponse.json({ success: false, error: "Failed to fetch team status" }, { status: 500 });
+    console.error("GET /api/attendance/team-status error:", error);
+    return NextResponse.json({ success: false, error: "Failed to fetch live team status" }, { status: 500 });
   }
 }

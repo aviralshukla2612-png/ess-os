@@ -1,77 +1,162 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAuth, requireRole } from "@/lib/auth";
+import { requireAuth, requireRole, hasSubAdminModule } from "@/lib/auth";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { parsePaginationParams } from "@/lib/validations";
+import { logActivityEvent } from "@/lib/events";
 import bcrypt from "bcryptjs";
+import crypto from "crypto";
+import { z } from "zod";
 
-export async function GET() {
+const createEmployeeSchema = z.object({
+  name: z.string().trim().min(2, "Name is required").max(120),
+  email: z.string().trim().email("Valid email is required").toLowerCase(),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(128, "Password is too long"),
+  designation: z.string().trim().max(120).optional(),
+  department: z.string().trim().max(120).optional(),
+  role: z.enum(["EMPLOYEE", "SALES", "SUB_ADMIN"]).default("EMPLOYEE"),
+  subAdminPermissions: z.union([z.array(z.string()), z.string()]).optional(),
+  salaryMonthly: z.coerce.number().finite().nonnegative().max(100_000_000).default(0),
+  skills: z.array(z.string().trim().max(60)).max(30).optional(),
+});
+
+export async function GET(req: Request) {
   const authRes = await requireAuth();
   if (authRes instanceof NextResponse) return authRes;
 
-  try {
-    const employees = await prisma.employee.findMany({
-      orderBy: { createdAt: "desc" },
-      include: {
-        user: true,
-        attendances: true,
-        workSessions: {
-          include: { project: true },
-        },
-      },
-    });
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+  }
 
-    const formatted = employees.map((e) => {
-      const today = new Date();
-      const isToday = (dateStr: string | Date) => {
-        const d = new Date(dateStr);
-        return d.getDate() === today.getDate() && d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
-      };
-      const todayAtt = e.attendances.filter(a => isToday(a.date));
-      const isPunchedIn = todayAtt.some((a) => a.punchIn && !a.punchOut);
-      const isShiftCompleted = todayAtt.some((a) => a.punchIn && a.punchOut);
+  try {
+    const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 100, 100);
+    const search = (searchParams.get("search") || "").trim();
+    const canViewFullDetails =
+      hasSubAdminModule(authRes, "employees") || hasSubAdminModule(authRes, "attendance");
+
+    const where: any = {
+      status: "ACTIVE",
+      user: { isActive: true },
+    };
+
+    if (search) {
+      where.OR = [
+        { employeeIdCode: { contains: search } },
+        { user: { name: { contains: search } } },
+        { user: { email: { contains: search } } },
+        { user: { department: { contains: search } } },
+      ];
+    }
+
+    const { startOfDay, endOfDay } = getISTDayRange();
+
+    const [total, employees] = await Promise.all([
+      prisma.employee.count({ where }),
+      prisma.employee.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          userId: true,
+          employeeIdCode: true,
+          status: true,
+          joiningDate: true,
+          salaryMonthly: canViewFullDetails,
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              activeRole: true,
+              designation: true,
+              department: true,
+              avatarUrl: true,
+              subAdminPermissions: canViewFullDetails,
+            },
+          },
+          memberships: {
+            where: { isActive: true },
+            select: { project: { select: { id: true, projectNumber: true, name: true } } },
+          },
+          attendances: canViewFullDetails
+            ? {
+                where: { date: { gte: startOfDay, lte: endOfDay } },
+                orderBy: { punchIn: "desc" },
+                take: 2,
+              }
+            : false,
+          workSessions: canViewFullDetails
+            ? {
+                where: { startedAt: { gte: startOfDay, lte: endOfDay } },
+                include: { project: { select: { name: true } } },
+                orderBy: { startedAt: "desc" },
+                take: 10,
+              }
+            : false,
+        },
+      }),
+    ]);
+
+    const formatted = employees.map((e: any) => {
+      const todayAtt = Array.isArray(e.attendances) ? e.attendances : [];
+      const sessions = Array.isArray(e.workSessions) ? e.workSessions : [];
+      const isPunchedIn = todayAtt.some((a: any) => a.punchIn && !a.punchOut);
+      const isShiftCompleted = todayAtt.some((a: any) => a.punchIn && a.punchOut);
+
       let permissions: string[] = [];
-      try {
-        if (e.user.subAdminPermissions) {
-          permissions = JSON.parse(e.user.subAdminPermissions);
+      if (canViewFullDetails && e.user?.subAdminPermissions) {
+        try {
+          const parsed = JSON.parse(e.user.subAdminPermissions);
+          if (Array.isArray(parsed)) permissions = parsed;
+        } catch {
+          permissions = [];
         }
-      } catch {}
+      }
+
+      const activeProjects = (e.memberships || []).map((m: any) => m.project?.projectNumber || m.project?.id).filter(Boolean);
 
       return {
-      id: e.id,
-      userId: e.user.id,
-      employeeId: e.employeeIdCode,
-      name: e.user.name,
-      email: e.user.email,
-      role: e.user.activeRole,
-      subAdminPermissions: permissions,
-      designation: e.user.designation,
-      department: e.user.department,
-      phone: "+91 98980 000" + (e.employeeIdCode.length > 3 ? e.employeeIdCode.slice(-2) : "01"),
-      punchedIn: isPunchedIn,
-      shiftCompleted: isShiftCompleted,
-      punchInTime: todayAtt[0]?.punchIn ? todayAtt[0].punchIn.toISOString() : null,
-      todayWorkSeconds: (e.attendances[0]?.totalMinutes || 120) * 60,
-      currentProject: e.workSessions[0]?.project?.name || "General Workspace",
-      currentTask: e.workSessions[0]?.notes || "Focusing on active tasks",
-      assignedProjects: ["PRJ-2026-001"],
-      todayTimeline: e.workSessions.map((w) => ({
-        id: w.id,
-        timeRange: "09:00 AM - 11:00 AM",
-        activity: w.notes || "Core development",
-        project: w.project?.name || "General",
-        duration: `${w.durationMinutes}m`,
-      })),
-      attendanceRecord: e.attendances.map((a) => ({
-        date: new Date(a.date).toLocaleDateString(),
-        punchIn: a.punchIn ? a.punchIn.toISOString() : null,
-        punchOut: a.punchOut ? a.punchOut.toISOString() : null,
-        status: a.status,
-        workHours: `${Math.floor((a.totalMinutes || 0) / 60)}h ${(a.totalMinutes || 0) % 60}m`,
-      })),
-    };
+        id: e.id,
+        userId: e.user.id,
+        employeeId: e.employeeIdCode,
+        name: e.user.name,
+        email: canViewFullDetails || authRes.activeRole === "SALES" ? e.user.email : undefined,
+        role: e.user.activeRole,
+        subAdminPermissions: canViewFullDetails ? permissions : undefined,
+        designation: e.user.designation,
+        department: e.user.department,
+        avatarUrl: e.user.avatarUrl,
+        salaryMonthly: canViewFullDetails ? e.salaryMonthly : undefined,
+        punchedIn: canViewFullDetails ? isPunchedIn : undefined,
+        shiftCompleted: canViewFullDetails ? isShiftCompleted : undefined,
+        punchInTime: canViewFullDetails && todayAtt[0]?.punchIn ? todayAtt[0].punchIn.toISOString() : null,
+        todayWorkSeconds: canViewFullDetails ? (todayAtt[0]?.totalMinutes || 0) * 60 : 0,
+        currentProject: sessions[0]?.project?.name || (activeProjects[0] ? "Assigned Project" : "General Workspace"),
+        currentTask: sessions[0]?.notes || "",
+        assignedProjects: activeProjects,
+        todayTimeline: sessions.map((w: any) => ({
+          id: w.id,
+          startedAt: w.startedAt,
+          endedAt: w.endedAt,
+          activity: w.notes || w.statusType,
+          project: w.project?.name || "General",
+          duration: `${w.durationMinutes}m`,
+        })),
+      };
     });
 
-    return NextResponse.json({ success: true, data: formatted });
+    return NextResponse.json({
+      success: true,
+      data: formatted,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (error) {
+    console.error("GET /api/employees error:", error);
     return NextResponse.json({ success: false, error: "Failed to fetch employees" }, { status: 500 });
   }
 }
@@ -81,31 +166,56 @@ export async function POST(req: Request) {
   if (authRes instanceof NextResponse) return authRes;
 
   try {
-    const body = await req.json();
-    
-    if (!body.name || !body.email || !body.password) {
-      return NextResponse.json({ success: false, error: "Missing required fields: name, email, password" }, { status: 400 });
+    const rawBody = await req.json().catch(() => null);
+    const parsed = createEmployeeSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid employee payload" },
+        { status: 400 }
+      );
     }
 
-    const existingUser = await prisma.user.findUnique({ where: { email: body.email } });
+    const body = parsed.data;
+
+    if (body.role === "SUB_ADMIN" && authRes.activeRole !== "OWNER") {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Only the Owner can create Sub-Admins" },
+        { status: 403 }
+      );
+    }
+
+    const existingUser = await prisma.user.findUnique({
+      where: { email: body.email },
+      select: { id: true },
+    });
     if (existingUser) {
       return NextResponse.json({ success: false, error: "Email already exists" }, { status: 409 });
     }
 
-    const count = await prisma.employee.count();
-    const code = `EMP-${Math.floor(100 + Math.random() * 900)}`;
-    const hashedPassword = await bcrypt.hash(body.password, 10);
+    const hashedPassword = await bcrypt.hash(body.password, 12);
+    const activeRole =
+      body.role === "SUB_ADMIN" && authRes.activeRole === "OWNER"
+        ? "SUB_ADMIN"
+        : body.role === "SALES"
+          ? "SALES"
+          : "EMPLOYEE";
 
-    if (body.role === "SUB_ADMIN" && authRes.activeRole !== "OWNER") {
-      return NextResponse.json({ success: false, error: "Forbidden: Only the Owner can create Sub-Admins" }, { status: 403 });
+    let permissionsJson = "[]";
+    if (activeRole === "SUB_ADMIN" && authRes.activeRole === "OWNER") {
+      if (Array.isArray(body.subAdminPermissions)) {
+        permissionsJson = JSON.stringify(body.subAdminPermissions);
+      } else if (typeof body.subAdminPermissions === "string") {
+        try {
+          const p = JSON.parse(body.subAdminPermissions);
+          permissionsJson = Array.isArray(p) ? JSON.stringify(p) : "[]";
+        } catch {
+          permissionsJson = "[]";
+        }
+      }
     }
 
-    const activeRole = (body.role === "SUB_ADMIN" && authRes.activeRole === "OWNER")
-      ? "SUB_ADMIN"
-      : (body.role === "SALES" ? "SALES" : "EMPLOYEE");
-    const permissionsJson = Array.isArray(body.subAdminPermissions)
-      ? JSON.stringify(body.subAdminPermissions)
-      : (typeof body.subAdminPermissions === "string" ? body.subAdminPermissions : "[]");
+    // Collision-safe unique Employee ID code
+    const code = `EMP-${crypto.randomInt(1000, 9999)}${crypto.randomBytes(1).toString("hex").toUpperCase()}`;
 
     const result = await prisma.$transaction(async (tx) => {
       const newUser = await tx.user.create({
@@ -117,21 +227,30 @@ export async function POST(req: Request) {
           department: body.department || (activeRole === "SUB_ADMIN" ? "Administration" : "General"),
           activeRole,
           subAdminPermissions: permissionsJson,
-          avatarUrl: `https://images.unsplash.com/photo-${1500000000000 + count * 100}?w=150`,
+        },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          designation: true,
+          department: true,
+          activeRole: true,
+          subAdminPermissions: true,
+          isActive: true,
+          createdAt: true,
         },
       });
 
-      // Fetch prevailing company leave policy from an existing employee
       const referenceEmployee = await tx.employee.findFirst({
-        orderBy: { createdAt: 'asc' },
-        select: { sickLeaveTotal: true, casualLeaveTotal: true, paidLeaveTotal: true }
+        orderBy: { createdAt: "asc" },
+        select: { sickLeaveTotal: true, casualLeaveTotal: true, paidLeaveTotal: true },
       });
 
       const newEmployee = await tx.employee.create({
         data: {
           userId: newUser.id,
           employeeIdCode: code,
-          salaryMonthly: body.salaryMonthly || 0,
+          salaryMonthly: body.salaryMonthly,
           skillsJson: JSON.stringify(body.skills || []),
           sickLeaveTotal: referenceEmployee?.sickLeaveTotal ?? 10,
           casualLeaveTotal: referenceEmployee?.casualLeaveTotal ?? 15,
@@ -142,10 +261,20 @@ export async function POST(req: Request) {
       return { user: newUser, employee: newEmployee };
     });
 
-    const { passwordHash, ...safeUser } = result.user;
+    await logActivityEvent({
+      eventType: "EMPLOYEE_CREATED",
+      actorId: authRes.id,
+      entityType: "EMPLOYEE",
+      entityId: result.employee.id,
+      metadata: { code, role: activeRole, email: result.user.email },
+    });
 
-    return NextResponse.json({ success: true, data: { id: result.employee.id, code, user: safeUser } });
+    return NextResponse.json(
+      { success: true, data: { id: result.employee.id, code, user: result.user } },
+      { status: 201 }
+    );
   } catch (error) {
+    console.error("POST /api/employees error:", error);
     return NextResponse.json({ success: false, error: "Failed to create employee" }, { status: 500 });
   }
 }

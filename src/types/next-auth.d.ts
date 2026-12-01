@@ -11,6 +11,7 @@ declare module "next-auth" {
       role?: string;
       permissions?: string[];
       employeeId?: string;
+      tokenVersion?: number;
     };
   }
 
@@ -19,6 +20,7 @@ declare module "next-auth" {
     role?: string;
     permissions?: string[];
     employeeId?: string;
+    tokenVersion?: number;
   }
 }
 
@@ -28,5 +30,7 @@ declare module "next-auth/jwt" {
     role?: string;
     permissions?: string[];
     employeeId?: string;
+    tokenVersion?: number;
+    revoked?: boolean;
   }
 }

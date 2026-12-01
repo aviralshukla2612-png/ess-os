@@ -5,19 +5,23 @@ services:
       dockerfile: Dockerfile
     container_name: ess-os-app
     ports:
-      - "3040:3040"
+      - "127.0.0.1:3040:3040"
     volumes:
       - ./production-data:/app/prisma/data
-      - ./uploads:/app/public/uploads
     env_file:
       - .env
     environment:
       - NODE_ENV=production
       - PORT=3040
-      - NEXTAUTH_SECRET=super_secret_ess_os_key_2026_!@#
-      - DATABASE_URL=file:/app/prisma/data/production.db
-      - NEXTAUTH_URL=https://crm.emperorsmartsolutions.com/crmtesting/api/auth
+      - NEXT_PUBLIC_BASE_PATH=/crmtesting
+      - DATABASE_URL=${DATABASE_URL:-file:/app/prisma/data/production.db}
+      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:?NEXTAUTH_SECRET must be set in .env}
+      - CRON_SECRET=${CRON_SECRET:?CRON_SECRET must be set in .env}
+      - KYC_ENCRYPTION_KEY=${KYC_ENCRYPTION_KEY:?KYC_ENCRYPTION_KEY must be set in .env}
+      - NEXTAUTH_URL=${NEXTAUTH_URL:-https://crm.emperorsmartsolutions.com/crmtesting/api/auth}
       - NEXTAUTH_URL_INTERNAL=http://127.0.0.1:3040/crmtesting/api/auth
       - NODE_OPTIONS=--max-http-header-size=65536
-      - OLLAMA_URL=http://host.docker.internal:11434
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped

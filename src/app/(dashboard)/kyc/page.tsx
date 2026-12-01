@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useToast } from "@/components/ui/Toast";
+import { apiUrl, BASE_PATH } from "@/lib/config";
 import {
   ShieldCheck,
   Upload,
@@ -17,7 +18,6 @@ import {
   User,
   Camera,
   FileText,
-  Sparkles,
   PartyPopper,
   Save,
   RotateCcw,
@@ -121,6 +121,11 @@ export default function KycPage() {
       setCameraError(null);
       setCapturedImage(null);
 
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        setCameraError("Camera API is unavailable on this browser or non-HTTPS connection. Please upload a photo from your device instead.");
+        return;
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: "user",
@@ -211,7 +216,7 @@ export default function KycPage() {
       const data = new FormData();
       data.append("file", file);
 
-      const uploadRes = await fetch("/crmtesting/api/upload", {
+      const uploadRes = await fetch(apiUrl("/api/upload"), {
         method: "POST",
         body: data,
       });
@@ -223,7 +228,7 @@ export default function KycPage() {
 
         // Auto-save to database immediately so it is instantly available in Admin portal
         try {
-          await fetch("/crmtesting/api/kyc", {
+          await fetch(apiUrl("/api/kyc"), {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ selfieUrl: json.url }),
@@ -247,7 +252,7 @@ export default function KycPage() {
   const fetchKycData = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/crmtesting/api/kyc");
+      const res = await fetch(apiUrl("/api/kyc"));
       const json = await res.json();
       if (json.success && json.data) {
         setKyc(json.data);
@@ -273,7 +278,7 @@ export default function KycPage() {
   const handleDismissApprovalModal = async () => {
     setShowApprovalModal(false);
     try {
-      await fetch("/crmtesting/api/kyc", {
+      await fetch(apiUrl("/api/kyc"), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ markNotified: true }),
@@ -297,7 +302,7 @@ export default function KycPage() {
       const data = new FormData();
       data.append("file", file);
 
-      const res = await fetch("/crmtesting/api/upload", {
+      const res = await fetch(apiUrl("/api/upload"), {
         method: "POST",
         body: data,
       });
@@ -309,7 +314,7 @@ export default function KycPage() {
 
         // Auto-save to database immediately
         try {
-          await fetch("/crmtesting/api/kyc", {
+          await fetch(apiUrl("/api/kyc"), {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ [fieldName]: json.url }),
@@ -336,15 +341,12 @@ export default function KycPage() {
     }
     if (url.includes("/uploads/")) {
       const relativePath = url.substring(url.indexOf("/uploads/") + "/uploads/".length);
-      return `/crmtesting/api/uploads/${relativePath}`;
+      return apiUrl(`/api/uploads/${relativePath}`);
     }
-    if (url.startsWith("/crmtesting")) {
+    if (url.startsWith(BASE_PATH)) {
       return url;
     }
-    if (url.startsWith("/")) {
-      return `/crmtesting${url}`;
-    }
-    return `/crmtesting/${url}`;
+    return apiUrl(url);
   };
 
   const handleDeleteField = async (fieldName: keyof KycData, label: string) => {
@@ -352,7 +354,7 @@ export default function KycPage() {
     setKyc((prev) => ({ ...prev, [fieldName]: "" }));
 
     try {
-      await fetch("/crmtesting/api/kyc", {
+      await fetch(apiUrl("/api/kyc"), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ [fieldName]: null }),
@@ -364,23 +366,38 @@ export default function KycPage() {
   };
 
   const handleSaveKyc = async () => {
-    // Validate minimum required fields
+    // Validate minimum required fields & formats
     if (!formData.aadharNumber && !formData.aadharFrontUrl) {
       showToast("Please provide your Aadhaar Card details", "error");
       return;
     }
+    if (formData.aadharNumber) {
+      const cleanAadhaar = formData.aadharNumber.replace(/\s+/g, "");
+      if (!/^\d{12}$/.test(cleanAadhaar)) {
+        showToast("Aadhaar number must be exactly 12 digits", "error");
+        return;
+      }
+    }
     if (!formData.panNumber && !formData.panCardUrl) {
       showToast("Please provide your PAN Card details", "error");
+      return;
+    }
+    if (formData.panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(formData.panNumber.trim().toUpperCase())) {
+      showToast("PAN number must match format ABCDE1234F", "error");
       return;
     }
     if (!formData.accountNumber || !formData.ifscCode) {
       showToast("Please fill in your Bank Account & IFSC code", "error");
       return;
     }
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(formData.ifscCode.trim().toUpperCase())) {
+      showToast("IFSC code must match format e.g. HDFC0001234", "error");
+      return;
+    }
 
     try {
       setSaving(true);
-      const res = await fetch("/crmtesting/api/kyc", {
+      const res = await fetch(apiUrl("/api/kyc"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
@@ -409,8 +426,8 @@ export default function KycPage() {
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[50vh] gap-3">
-        <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin" />
-        <p className="text-sm text-slate-500 font-medium">Loading KYC status & documents...</p>
+        <RefreshCw className="w-8 h-8 text-blue-600 animate-spin" />
+        <p className="text-sm text-zinc-500 font-medium">Loading KYC status & documents...</p>
       </div>
     );
   }
@@ -426,12 +443,12 @@ export default function KycPage() {
         title="Personal Details & KYC Verification"
         description="Upload and manage your Aadhaar, PAN, identity portrait, and bank verification documents."
         badge="IDENTITY & COMPLIANCE"
-        icon={<ShieldCheck className="w-7 h-7 text-indigo-600 dark:text-indigo-400" />}
+        icon={<ShieldCheck className="w-7 h-7 text-blue-600 dark:text-blue-400" />}
       />
 
       {/* STATUS BANNER */}
       {isApproved && (
-        <div className="p-5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-4">
+        <div className="p-5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-4">
           <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
             <CheckCircle2 className="w-6 h-6" />
           </div>
@@ -450,9 +467,9 @@ export default function KycPage() {
       )}
 
       {isPending && (
-        <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-4">
+        <div className="p-5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-4">
           <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400">
-            <Clock className="w-6 h-6 animate-pulse" />
+            <Clock className="w-6 h-6" />
           </div>
           <div className="flex-1">
             <h3 className="text-base font-bold text-amber-800 dark:text-amber-300">
@@ -469,7 +486,7 @@ export default function KycPage() {
       )}
 
       {isRejected && (
-        <div className="p-5 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-4">
+        <div className="p-5 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-start gap-4">
           <div className="p-2.5 rounded-xl bg-rose-500/20 text-rose-600 dark:text-rose-400">
             <AlertCircle className="w-6 h-6" />
           </div>
@@ -488,19 +505,18 @@ export default function KycPage() {
       )}
 
       {isNotSubmitted && (
-        <div className="p-5 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 flex items-start gap-4">
-          <div className="p-2.5 rounded-xl bg-indigo-500/20 text-indigo-600 dark:text-indigo-400">
-            <Sparkles className="w-6 h-6" />
-          </div>
+        <div className="p-5 rounded-lg bg-blue-500/10 border border-blue-500/30 flex items-start gap-4">
+          <div className="p-2.5 rounded-xl bg-blue-500/20 text-blue-600 dark:text-blue-400">
+            </div>
           <div className="flex-1">
-            <h3 className="text-base font-bold text-indigo-900 dark:text-indigo-200">
+            <h3 className="text-base font-bold text-blue-900 dark:text-blue-200">
               Complete Your Verification
             </h3>
-            <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-0.5">
+            <p className="text-xs text-blue-700 dark:text-blue-300 mt-0.5">
               Please fill in your Aadhaar, PAN card, passport photograph, and bank account information below.
             </p>
           </div>
-          <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-600 text-white shadow-xs">
+          <span className="px-3 py-1 rounded-full text-xs font-bold bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-xs">
             NOT SUBMITTED
           </span>
         </div>
@@ -509,20 +525,20 @@ export default function KycPage() {
       {/* 4 CARD SECTIONS */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* SECTION 1: AADHAAR CARD */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm space-y-5">
+          <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-4">
             <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+              <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400">
                 <CreditCard className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-base">1. Aadhaar Card</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Front & Back Government ID</p>
+                <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-base">1. Aadhaar Card</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">Front & Back Government ID</p>
               </div>
             </div>
             <button
               onClick={() => toggleSectionEdit("aadhar")}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-all"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>{editSection.aadhar ? "Done" : "Edit"}</span>
@@ -531,7 +547,7 @@ export default function KycPage() {
 
           <div className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
                 Aadhaar Number (12 Digits)
               </label>
               {editSection.aadhar ? (
@@ -541,11 +557,11 @@ export default function KycPage() {
                   placeholder="e.g. 1234 5678 9012"
                   value={formData.aadharNumber || ""}
                   onChange={(e) => setFormData({ ...formData, aadharNumber: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               ) : (
-                <p className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100">
-                  {formData.aadharNumber || <span className="text-slate-400 italic">Not entered</span>}
+                <p className="text-sm font-mono font-bold text-zinc-900 dark:text-zinc-100">
+                  {formData.aadharNumber || <span className="text-zinc-400 italic">Not entered</span>}
                 </p>
               )}
             </div>
@@ -553,26 +569,26 @@ export default function KycPage() {
             <div className="grid grid-cols-2 gap-4">
               {/* Front Side */}
               <div className="space-y-2">
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Aadhaar Front Photo</span>
+                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Aadhaar Front Photo</span>
                 {formData.aadharFrontUrl ? (
-                  <div className="relative group rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-950 aspect-video flex items-center justify-center">
+                  <div className="relative group rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-950 aspect-video flex items-center justify-center">
                     <img src={getImgSrc(formData.aadharFrontUrl)} alt="Aadhaar Front" className="w-full h-full object-cover" />
                     <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                       <button
                         onClick={() => setPreviewImage({ url: formData.aadharFrontUrl!, title: "Aadhaar Front Side" })}
-                        className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md"
+                        className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white"
                         title="View Photo"
                       >
                         <Eye className="w-4 h-4" />
                       </button>
-                      <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md cursor-pointer" title="Replace Photo">
+                      <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white cursor-pointer" title="Replace Photo">
                         <Upload className="w-4 h-4" />
                         <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "aadharFrontUrl")} />
                       </label>
                       <button
                         type="button"
                         onClick={() => handleDeleteField("aadharFrontUrl", "Aadhaar Front")}
-                        className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white backdrop-blur-md transition-colors"
+                        className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white transition-colors"
                         title="Delete Photo"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -580,13 +596,13 @@ export default function KycPage() {
                     </div>
                   </div>
                 ) : (
-                  <label className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-indigo-500 hover:bg-indigo-500/5 transition-all">
+                  <label className="border-2 border-dashed border-zinc-300 dark:border-zinc-700 rounded-lg aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-blue-500 hover:bg-blue-500/5 transition-all">
                     {uploadingField === "aadharFrontUrl" ? (
-                      <RefreshCw className="w-5 h-5 text-indigo-500 animate-spin" />
+                      <RefreshCw className="w-5 h-5 text-blue-500 animate-spin" />
                     ) : (
                       <>
-                        <Upload className="w-5 h-5 text-slate-400" />
-                        <span className="text-[11px] font-semibold text-slate-500">Upload Front</span>
+                        <Upload className="w-5 h-5 text-zinc-400" />
+                        <span className="text-[11px] font-semibold text-zinc-500">Upload Front</span>
                       </>
                     )}
                     <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "aadharFrontUrl")} />
@@ -596,26 +612,26 @@ export default function KycPage() {
 
               {/* Back Side */}
               <div className="space-y-2">
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Aadhaar Back Photo</span>
+                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Aadhaar Back Photo</span>
                 {formData.aadharBackUrl ? (
-                  <div className="relative group rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-950 aspect-video flex items-center justify-center">
+                  <div className="relative group rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-950 aspect-video flex items-center justify-center">
                     <img src={getImgSrc(formData.aadharBackUrl)} alt="Aadhaar Back" className="w-full h-full object-cover" />
                     <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                       <button
                         onClick={() => setPreviewImage({ url: formData.aadharBackUrl!, title: "Aadhaar Back Side" })}
-                        className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md"
+                        className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white"
                         title="View Photo"
                       >
                         <Eye className="w-4 h-4" />
                       </button>
-                      <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md cursor-pointer" title="Replace Photo">
+                      <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white cursor-pointer" title="Replace Photo">
                         <Upload className="w-4 h-4" />
                         <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "aadharBackUrl")} />
                       </label>
                       <button
                         type="button"
                         onClick={() => handleDeleteField("aadharBackUrl", "Aadhaar Back")}
-                        className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white backdrop-blur-md transition-colors"
+                        className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white transition-colors"
                         title="Delete Photo"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -623,13 +639,13 @@ export default function KycPage() {
                     </div>
                   </div>
                 ) : (
-                  <label className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-indigo-500 hover:bg-indigo-500/5 transition-all">
+                  <label className="border-2 border-dashed border-zinc-300 dark:border-zinc-700 rounded-lg aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-blue-500 hover:bg-blue-500/5 transition-all">
                     {uploadingField === "aadharBackUrl" ? (
-                      <RefreshCw className="w-5 h-5 text-indigo-500 animate-spin" />
+                      <RefreshCw className="w-5 h-5 text-blue-500 animate-spin" />
                     ) : (
                       <>
-                        <Upload className="w-5 h-5 text-slate-400" />
-                        <span className="text-[11px] font-semibold text-slate-500">Upload Back</span>
+                        <Upload className="w-5 h-5 text-zinc-400" />
+                        <span className="text-[11px] font-semibold text-zinc-500">Upload Back</span>
                       </>
                     )}
                     <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "aadharBackUrl")} />
@@ -641,20 +657,20 @@ export default function KycPage() {
         </div>
 
         {/* SECTION 2: PAN CARD */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm space-y-5">
+          <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-4">
             <div className="flex items-center gap-3">
               <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                 <FileText className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-base">2. PAN Card</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Tax Identification Number</p>
+                <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-base">2. PAN Card</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">Tax Identification Number</p>
               </div>
             </div>
             <button
               onClick={() => toggleSectionEdit("pan")}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-all"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>{editSection.pan ? "Done" : "Edit"}</span>
@@ -663,7 +679,7 @@ export default function KycPage() {
 
           <div className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1.5">
                 PAN Number (10 Characters)
               </label>
               {editSection.pan ? (
@@ -673,36 +689,36 @@ export default function KycPage() {
                   placeholder="e.g. ABCDE1234F"
                   value={formData.panNumber || ""}
                   onChange={(e) => setFormData({ ...formData, panNumber: e.target.value.toUpperCase() })}
-                  className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               ) : (
-                <p className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100">
-                  {formData.panNumber || <span className="text-slate-400 italic">Not entered</span>}
+                <p className="text-sm font-mono font-bold text-zinc-900 dark:text-zinc-100">
+                  {formData.panNumber || <span className="text-zinc-400 italic">Not entered</span>}
                 </p>
               )}
             </div>
 
             <div className="space-y-2">
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-400">PAN Card Photo</span>
+              <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">PAN Card Photo</span>
               {formData.panCardUrl ? (
-                <div className="relative group rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-950 aspect-video flex items-center justify-center">
+                <div className="relative group rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-950 aspect-video flex items-center justify-center">
                   <img src={getImgSrc(formData.panCardUrl)} alt="PAN Card" className="w-full h-full object-cover" />
                   <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                     <button
                       onClick={() => setPreviewImage({ url: formData.panCardUrl!, title: "PAN Card" })}
-                      className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md"
+                      className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white"
                       title="View Photo"
                     >
                       <Eye className="w-4 h-4" />
                     </button>
-                    <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md cursor-pointer" title="Replace Photo">
+                    <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white cursor-pointer" title="Replace Photo">
                       <Upload className="w-4 h-4" />
                       <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "panCardUrl")} />
                     </label>
                     <button
                       type="button"
                       onClick={() => handleDeleteField("panCardUrl", "PAN Card Photo")}
-                      className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white backdrop-blur-md transition-colors"
+                      className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white transition-colors"
                       title="Delete Photo"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -710,13 +726,13 @@ export default function KycPage() {
                   </div>
                 </div>
               ) : (
-                <label className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-emerald-500 hover:bg-emerald-500/5 transition-all">
+                <label className="border-2 border-dashed border-zinc-300 dark:border-zinc-700 rounded-lg aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-emerald-500 hover:bg-emerald-500/5 transition-all">
                   {uploadingField === "panCardUrl" ? (
                     <RefreshCw className="w-5 h-5 text-emerald-500 animate-spin" />
                   ) : (
                     <>
-                      <Upload className="w-5 h-5 text-slate-400" />
-                      <span className="text-[11px] font-semibold text-slate-500">Upload PAN Photo</span>
+                      <Upload className="w-5 h-5 text-zinc-400" />
+                      <span className="text-[11px] font-semibold text-zinc-500">Upload PAN Photo</span>
                     </>
                   )}
                   <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "panCardUrl")} />
@@ -727,20 +743,20 @@ export default function KycPage() {
         </div>
 
         {/* SECTION 3: PASSPORT PHOTO */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm space-y-5">
+          <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-4">
             <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400">
+              <div className="p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-500/10 text-zinc-600 dark:text-zinc-400">
                 <User className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-base">3. Passport Size Photo</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Official Profile Photo</p>
+                <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-base">3. Passport Size Photo</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">Official Profile Photo</p>
               </div>
             </div>
             <button
               onClick={() => toggleSectionEdit("photo")}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-all"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>{editSection.photo ? "Done" : "Edit"}</span>
@@ -750,24 +766,24 @@ export default function KycPage() {
           <div className="flex flex-col sm:flex-row items-center gap-6">
             {formData.passportPhotoUrl ? (
               <div className="flex flex-col items-center gap-2 flex-shrink-0">
-                <div className="relative group rounded-3xl overflow-hidden border-2 border-indigo-500/40 w-36 h-44 flex-shrink-0 bg-slate-950">
+                <div className="relative group rounded-xl overflow-hidden border-2 border-blue-500/40 w-36 h-44 flex-shrink-0 bg-zinc-950">
                   <img src={getImgSrc(formData.passportPhotoUrl)} alt="Passport Photo" className="w-full h-full object-cover" />
                   <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                     <button
                       onClick={() => setPreviewImage({ url: formData.passportPhotoUrl!, title: "Passport Photo" })}
-                      className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md"
+                      className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white"
                       title="View Photo"
                     >
                       <Eye className="w-4 h-4" />
                     </button>
-                    <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md cursor-pointer" title="Replace Photo">
+                    <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white cursor-pointer" title="Replace Photo">
                       <Upload className="w-4 h-4" />
                       <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "passportPhotoUrl")} />
                     </label>
                     <button
                       type="button"
                       onClick={() => handleDeleteField("passportPhotoUrl", "Passport Photo")}
-                      className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white backdrop-blur-md transition-colors"
+                      className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white transition-colors"
                       title="Delete Photo"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -776,21 +792,21 @@ export default function KycPage() {
                 </div>
               </div>
             ) : (
-              <label className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-3xl w-36 h-44 flex flex-col items-center justify-center gap-2 cursor-pointer hover:border-purple-500 hover:bg-purple-500/5 transition-all flex-shrink-0">
+              <label className="border-2 border-dashed border-zinc-300 dark:border-zinc-700 rounded-xl w-36 h-44 flex flex-col items-center justify-center gap-2 cursor-pointer hover:border-zinc-500 hover:bg-zinc-500/5 transition-all flex-shrink-0">
                 {uploadingField === "passportPhotoUrl" ? (
-                  <RefreshCw className="w-6 h-6 text-purple-500 animate-spin" />
+                  <RefreshCw className="w-6 h-6 text-zinc-500 animate-spin" />
                 ) : (
                   <>
-                    <Upload className="w-6 h-6 text-slate-400" />
-                    <span className="text-xs font-semibold text-slate-500 text-center px-2">Upload Photo</span>
+                    <Upload className="w-6 h-6 text-zinc-400" />
+                    <span className="text-xs font-semibold text-zinc-500 text-center px-2">Upload Photo</span>
                   </>
                 )}
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "passportPhotoUrl")} />
               </label>
             )}
 
-            <div className="text-xs text-slate-500 dark:text-slate-400 space-y-1.5 leading-relaxed">
-              <p className="font-semibold text-slate-700 dark:text-slate-300">Photo Requirements:</p>
+            <div className="text-xs text-zinc-500 dark:text-zinc-400 space-y-1.5 leading-relaxed">
+              <p className="font-semibold text-zinc-700 dark:text-zinc-300">Photo Requirements:</p>
               <ul className="list-disc list-inside space-y-1">
                 <li>Clear front-facing portrait with plain background</li>
                 <li>Good lighting with no hats, sunglasses, or filters</li>
@@ -801,20 +817,20 @@ export default function KycPage() {
         </div>
 
         {/* SECTION 4: LIVE SELFIE PHOTO */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm space-y-5">
+          <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-4">
             <div className="flex items-center gap-3">
               <div className="p-2.5 rounded-xl bg-cyan-50 dark:bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
                 <Camera className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-base">4. Live Selfie Photo</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Identity Verification Selfie with Face Match</p>
+                <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-base">4. Live Selfie Photo</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">Identity Verification Selfie with Face Match</p>
               </div>
             </div>
             <button
               onClick={() => toggleSectionEdit("selfie")}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-all"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>{editSection.selfie ? "Done" : "Edit"}</span>
@@ -823,19 +839,19 @@ export default function KycPage() {
 
           <div className="flex flex-col sm:flex-row items-center gap-6">
             {formData.selfieUrl ? (
-              <div className="relative group rounded-3xl overflow-hidden border-2 border-cyan-500/40 w-36 h-44 flex-shrink-0 bg-slate-950">
+              <div className="relative group rounded-xl overflow-hidden border-2 border-cyan-500/40 w-36 h-44 flex-shrink-0 bg-zinc-950">
                 <img src={getImgSrc(formData.selfieUrl)} alt="Selfie Verification" className="w-full h-full object-cover" />
                 <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                   <button
                     onClick={() => setPreviewImage({ url: formData.selfieUrl!, title: "Live Selfie Photo" })}
-                    className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md"
+                    className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white"
                     title="View Photo"
                   >
                     <Eye className="w-4 h-4" />
                   </button>
                   <button
                     onClick={openCameraModal}
-                    className="p-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-white backdrop-blur-md transition-all shadow-lg shadow-cyan-500/30"
+                    className="p-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-white transition-all"
                     title="Retake with Live Camera"
                   >
                     <Camera className="w-4 h-4" />
@@ -843,7 +859,7 @@ export default function KycPage() {
                   <button
                     type="button"
                     onClick={() => handleDeleteField("selfieUrl", "Live Selfie")}
-                    className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white backdrop-blur-md transition-colors"
+                    className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white transition-colors"
                     title="Delete Selfie"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -855,28 +871,28 @@ export default function KycPage() {
                 <button
                   type="button"
                   onClick={openCameraModal}
-                  className="w-36 h-44 rounded-3xl border-2 border-dashed border-cyan-500/60 hover:border-cyan-500 bg-cyan-500/5 hover:bg-cyan-500/10 flex flex-col items-center justify-center gap-2.5 transition-all group cursor-pointer shadow-sm hover:shadow-md"
+                  className="w-36 h-44 rounded-xl border-2 border-dashed border-cyan-500/60 hover:border-cyan-500 bg-cyan-500/5 hover:bg-cyan-500/10 flex flex-col items-center justify-center gap-2.5 transition-colors group cursor-pointer"
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 group-hover:bg-cyan-500 group-hover:text-white transition-all flex items-center justify-center shadow-inner">
+                  <div className="w-12 h-12 rounded-lg bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 group-hover:bg-cyan-500 group-hover:text-white transition-all flex items-center justify-center shadow-inner">
                     <Camera className="w-6 h-6" />
                   </div>
                   <div className="text-center px-2">
                     <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300 block">Open Camera</span>
-                    <span className="text-[10px] text-slate-500 block mt-0.5">Take Live Selfie</span>
+                    <span className="text-[10px] text-zinc-500 block mt-0.5">Take Live Selfie</span>
                   </div>
                 </button>
 
-                <label className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 underline cursor-pointer">
+                <label className="text-[11px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 underline cursor-pointer">
                   <span>or upload from device</span>
                   <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "selfieUrl")} />
                 </label>
               </div>
             )}
 
-            <div className="text-xs text-slate-500 dark:text-slate-400 space-y-2 leading-relaxed">
+            <div className="text-xs text-zinc-500 dark:text-zinc-400 space-y-2 leading-relaxed">
               <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse" />
-                <p className="font-bold text-slate-800 dark:text-slate-200">Interactive Camera Verification</p>
+                <span className="w-2 h-2 rounded-full bg-cyan-500" />
+                <p className="font-bold text-zinc-800 dark:text-zinc-200">Interactive Camera Verification</p>
               </div>
               <ul className="list-disc list-inside space-y-1">
                 <li>Click <strong>&quot;Open Camera&quot;</strong> to take a photo directly in your browser.</li>
@@ -908,20 +924,20 @@ export default function KycPage() {
         </div>
 
         {/* SECTION 5: BANK DETAILS */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm space-y-5">
+          <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-4">
             <div className="flex items-center gap-3">
               <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400">
                 <Building2 className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-base">5. Bank Account Details</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">For Payroll & Salary Disbursements</p>
+                <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-base">5. Bank Account Details</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">For Payroll & Salary Disbursements</p>
               </div>
             </div>
             <button
               onClick={() => toggleSectionEdit("bank")}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5 transition-all"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>{editSection.bank ? "Done" : "Edit"}</span>
@@ -931,88 +947,88 @@ export default function KycPage() {
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Bank Name</label>
+                <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">Bank Name</label>
                 {editSection.bank ? (
                   <input
                     type="text"
                     placeholder="e.g. HDFC Bank, SBI, ICICI"
                     value={formData.bankName || ""}
                     onChange={(e) => setFormData({ ...formData, bankName: e.target.value })}
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
                 ) : (
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{formData.bankName || "-"}</p>
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{formData.bankName || "-"}</p>
                 )}
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Account Holder Name</label>
+                <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">Account Holder Name</label>
                 {editSection.bank ? (
                   <input
                     type="text"
                     placeholder="As per bank records"
                     value={formData.accountHolderName || ""}
                     onChange={(e) => setFormData({ ...formData, accountHolderName: e.target.value })}
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
                 ) : (
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{formData.accountHolderName || "-"}</p>
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{formData.accountHolderName || "-"}</p>
                 )}
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Account Number</label>
+                <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">Account Number</label>
                 {editSection.bank ? (
                   <input
                     type="text"
                     placeholder="e.g. 50100234567890"
                     value={formData.accountNumber || ""}
                     onChange={(e) => setFormData({ ...formData, accountNumber: e.target.value })}
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
                 ) : (
-                  <p className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100">{formData.accountNumber || "-"}</p>
+                  <p className="text-sm font-mono font-bold text-zinc-900 dark:text-zinc-100">{formData.accountNumber || "-"}</p>
                 )}
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">IFSC Code</label>
+                <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">IFSC Code</label>
                 {editSection.bank ? (
                   <input
                     type="text"
                     placeholder="e.g. HDFC0001234"
                     value={formData.ifscCode || ""}
                     onChange={(e) => setFormData({ ...formData, ifscCode: e.target.value.toUpperCase() })}
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
                 ) : (
-                  <p className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100">{formData.ifscCode || "-"}</p>
+                  <p className="text-sm font-mono font-bold text-zinc-900 dark:text-zinc-100">{formData.ifscCode || "-"}</p>
                 )}
               </div>
             </div>
 
             {/* Passbook / Cancelled Cheque image */}
-            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Passbook / Cheque Proof Photo</span>
+            <div className="space-y-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
+              <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Passbook / Cheque Proof Photo</span>
               {formData.bankProofUrl ? (
-                <div className="relative group rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-950 aspect-video flex items-center justify-center">
+                <div className="relative group rounded-lg overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-950 aspect-video flex items-center justify-center">
                   <img src={getImgSrc(formData.bankProofUrl)} alt="Bank Proof" className="w-full h-full object-cover" />
                   <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                     <button
                       onClick={() => setPreviewImage({ url: formData.bankProofUrl!, title: "Bank Passbook / Cheque" })}
-                      className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md"
+                      className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white"
                       title="View Photo"
                     >
                       <Eye className="w-4 h-4" />
                     </button>
-                    <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white backdrop-blur-md cursor-pointer" title="Replace Photo">
+                    <label className="p-2 rounded-xl bg-white/20 hover:bg-white/40 text-white cursor-pointer" title="Replace Photo">
                       <Upload className="w-4 h-4" />
                       <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "bankProofUrl")} />
                     </label>
                     <button
                       type="button"
                       onClick={() => handleDeleteField("bankProofUrl", "Bank Proof Photo")}
-                      className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white backdrop-blur-md transition-colors"
+                      className="p-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white transition-colors"
                       title="Delete Photo"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -1020,13 +1036,13 @@ export default function KycPage() {
                   </div>
                 </div>
               ) : (
-                <label className="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-amber-500 hover:bg-amber-500/5 transition-all">
+                <label className="border-2 border-dashed border-zinc-300 dark:border-zinc-700 rounded-lg aspect-video flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:border-amber-500 hover:bg-amber-500/5 transition-all">
                   {uploadingField === "bankProofUrl" ? (
                     <RefreshCw className="w-5 h-5 text-amber-500 animate-spin" />
                   ) : (
                     <>
-                      <Upload className="w-5 h-5 text-slate-400" />
-                      <span className="text-[11px] font-semibold text-slate-500">Upload Passbook / Cheque</span>
+                      <Upload className="w-5 h-5 text-zinc-400" />
+                      <span className="text-[11px] font-semibold text-zinc-500">Upload Passbook / Cheque</span>
                     </>
                   )}
                   <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFileUpload(e, "bankProofUrl")} />
@@ -1038,17 +1054,17 @@ export default function KycPage() {
       </div>
 
       {/* BOTTOM ACTION BAR */}
-      <div className="flex flex-wrap items-center justify-between gap-4 p-6 rounded-3xl bg-slate-900 text-white shadow-xl">
+      <div className="flex flex-wrap items-center justify-between gap-4 p-6 rounded-xl bg-zinc-900 text-white">
         <div>
           <h4 className="font-bold text-base">Save & Submit for Verification</h4>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-zinc-400">
             Once submitted, your personal details will be sent directly to the Admin for official review.
           </p>
         </div>
         <div className="flex items-center gap-3">
           <button
             onClick={() => setFormData(kyc)}
-            className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 transition-all flex items-center gap-2"
+            className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-300 transition-all flex items-center gap-2"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset</span>
@@ -1056,7 +1072,7 @@ export default function KycPage() {
           <button
             onClick={handleSaveKyc}
             disabled={saving}
-            className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold transition-all shadow-lg shadow-indigo-600/30 flex items-center gap-2"
+            className="px-6 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 disabled:opacity-50 text-white text-xs font-bold transition-all flex items-center gap-2"
           >
             {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             <span>{isApproved ? "Update Verified Details" : "Submit KYC Documents"}</span>
@@ -1066,12 +1082,12 @@ export default function KycPage() {
 
       {/* FULL IMAGE PREVIEW MODAL */}
       {previewImage && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="relative max-w-3xl w-full bg-slate-900 rounded-3xl overflow-hidden border border-slate-700 shadow-2xl">
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 text-white">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <div className="relative max-w-3xl w-full bg-zinc-900 rounded-xl overflow-hidden border border-zinc-700">
+            <div className="flex items-center justify-between p-4 border-b border-zinc-800 text-white">
               <h3 className="font-bold text-sm">{previewImage.title}</h3>
-              <button onClick={() => setPreviewImage(null)} className="p-1 rounded-lg hover:bg-slate-800">
-                <X className="w-5 h-5 text-slate-400" />
+              <button onClick={() => setPreviewImage(null)} className="p-1 rounded-lg hover:bg-zinc-800">
+                <X className="w-5 h-5 text-zinc-400" />
               </button>
             </div>
             <div className="p-4 flex items-center justify-center max-h-[75vh] overflow-auto">
@@ -1083,9 +1099,9 @@ export default function KycPage() {
 
       {/* CELEBRATORY APPROVAL POPUP MODAL */}
       {showApprovalModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-300">
-          <div className="relative max-w-md w-full bg-white dark:bg-slate-900 rounded-3xl p-8 border border-emerald-500/40 shadow-2xl text-center space-y-6">
-            <div className="w-20 h-20 mx-auto rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center shadow-lg shadow-emerald-500/30">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 animate-in fade-in duration-300">
+          <div className="relative max-w-md w-full bg-white dark:bg-zinc-900 rounded-xl p-8 border border-emerald-500/40 text-center space-y-6">
+            <div className="w-20 h-20 mx-auto rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center">
               <PartyPopper className="w-10 h-10 animate-bounce" />
             </div>
 
@@ -1093,17 +1109,16 @@ export default function KycPage() {
               <span className="px-3 py-1 rounded-full text-xs font-mono font-bold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
                 VERIFICATION COMPLETE
               </span>
-              <h3 className="text-2xl font-black text-slate-900 dark:text-slate-100">
-                Congratulations! 🎉
-              </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              <h3 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+                Congratulations! </h3>
+              <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
                 Admin has verified and approved all of your KYC documents and bank details successfully.
               </p>
             </div>
 
             <button
               onClick={handleDismissApprovalModal}
-              className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-xl shadow-emerald-600/30 transition-all flex items-center justify-center gap-2"
+              className="w-full py-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition-all flex items-center justify-center gap-2"
             >
               <Check className="w-4 h-4" />
               <span>Got it, Thank you!</span>
@@ -1114,19 +1129,19 @@ export default function KycPage() {
 
       {/* LIVE IN-BROWSER WEBCAM CAMERA MODAL */}
       {isCameraOpen && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="relative max-w-lg w-full bg-slate-900 rounded-3xl overflow-hidden border border-slate-700 shadow-2xl flex flex-col">
+        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="relative max-w-lg w-full bg-zinc-900 rounded-xl overflow-hidden border border-zinc-700 flex flex-col">
             {/* Modal Header */}
-            <div className="flex items-center justify-between p-4 px-6 border-b border-slate-800 text-white">
+            <div className="flex items-center justify-between p-4 px-6 border-b border-zinc-800 text-white">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-cyan-500/20 text-cyan-400">
                   <Camera className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-sm text-slate-100">Live Face Verification Camera</h3>
+                  <h3 className="font-bold text-sm text-zinc-100">Live Face Verification Camera</h3>
                   <div className="flex items-center gap-1.5 mt-0.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-[10px] font-medium text-slate-400">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    <span className="text-[10px] font-medium text-zinc-400">
                       {capturedImage ? "Snapshot Review" : "Front Camera Active"}
                     </span>
                   </div>
@@ -1134,7 +1149,7 @@ export default function KycPage() {
               </div>
               <button
                 onClick={closeCameraModal}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
+                className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1143,20 +1158,20 @@ export default function KycPage() {
             {/* Viewfinder / Video Feed */}
             <div className="relative aspect-[4/3] bg-black overflow-hidden flex items-center justify-center">
               {cameraLoading && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-cyan-400 bg-slate-950 z-20">
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-cyan-400 bg-zinc-950 z-20">
                   <RefreshCw className="w-8 h-8 animate-spin" />
-                  <span className="text-xs font-semibold text-slate-300">Accessing front camera...</span>
+                  <span className="text-xs font-semibold text-zinc-300">Accessing front camera...</span>
                 </div>
               )}
 
               {cameraError ? (
                 <div className="p-6 text-center space-y-4 max-w-sm">
-                  <div className="w-12 h-12 rounded-2xl bg-rose-500/20 text-rose-400 mx-auto flex items-center justify-center">
+                  <div className="w-12 h-12 rounded-lg bg-rose-500/20 text-rose-400 mx-auto flex items-center justify-center">
                     <AlertCircle className="w-6 h-6" />
                   </div>
                   <div className="space-y-1">
                     <h4 className="text-sm font-bold text-white">Camera Access Error</h4>
-                    <p className="text-xs text-slate-400 leading-relaxed">{cameraError}</p>
+                    <p className="text-xs text-zinc-400 leading-relaxed">{cameraError}</p>
                   </div>
                   <div className="flex flex-col gap-2 pt-2">
                     <button
@@ -1166,7 +1181,7 @@ export default function KycPage() {
                       <RefreshCw className="w-3.5 h-3.5" />
                       <span>Try Again</span>
                     </button>
-                    <label className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs cursor-pointer text-center transition-all flex items-center justify-center gap-1.5">
+                    <label className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold text-xs cursor-pointer text-center transition-all flex items-center justify-center gap-1.5">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Upload File Instead</span>
                       <input
@@ -1185,8 +1200,7 @@ export default function KycPage() {
                 /* Still Snapshot Preview */
                 <div className="relative w-full h-full">
                   <img src={capturedImage} alt="Captured Selfie" className="w-full h-full object-cover" />
-                  <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-white text-[11px] font-semibold flex items-center gap-1.5">
-                    <Sparkles className="w-3 h-3 text-cyan-400" />
+                  <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-black/60 border border-white/10 text-white text-[11px] font-semibold flex items-center gap-1.5">
                     <span>Snapshot Captured</span>
                   </div>
                 </div>
@@ -1203,8 +1217,8 @@ export default function KycPage() {
 
                   {/* Biometric Oval Guide Overlay */}
                   <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-                    <div className="w-48 h-60 rounded-[50%] border-2 border-dashed border-cyan-400/70 shadow-[0_0_20px_rgba(6,182,212,0.3)] flex items-center justify-center animate-pulse" />
-                    <span className="mt-3 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md text-white text-[11px] font-medium border border-white/10">
+                    <div className="w-48 h-60 rounded-[50%] border-2 border-dashed border-cyan-400/70 shadow-[0_0_20px_rgba(6,182,212,0.3)] flex items-center justify-center" />
+                    <span className="mt-3 px-3 py-1 rounded-full bg-black/60 text-white text-[11px] font-medium border border-white/10">
                       Center your face inside the oval
                     </span>
                   </div>
@@ -1213,14 +1227,14 @@ export default function KycPage() {
             </div>
 
             {/* Modal Controls Bar */}
-            <div className="p-4 px-6 border-t border-slate-800 bg-slate-900/90 flex items-center justify-between gap-4">
+            <div className="p-4 px-6 border-t border-zinc-800 bg-zinc-900/90 flex items-center justify-between gap-4">
               {capturedImage ? (
                 <>
                   <button
                     type="button"
                     onClick={retakeSnapshot}
                     disabled={uploadingSelfie}
-                    className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs transition-all flex items-center gap-2"
+                    className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold text-xs transition-all flex items-center gap-2"
                   >
                     <RotateCcw className="w-4 h-4" />
                     <span>Retake Photo</span>
@@ -1230,7 +1244,7 @@ export default function KycPage() {
                     type="button"
                     onClick={uploadCapturedSelfie}
                     disabled={uploadingSelfie}
-                    className="px-6 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition-all shadow-lg shadow-cyan-500/30 flex items-center gap-2 disabled:opacity-50"
+                    className="px-6 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold text-xs transition-all flex items-center gap-2 disabled:opacity-50"
                   >
                     {uploadingSelfie ? (
                       <>
@@ -1247,7 +1261,7 @@ export default function KycPage() {
                 </>
               ) : (
                 <>
-                  <label className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer flex items-center gap-1.5">
+                  <label className="text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer flex items-center gap-1.5">
                     <Upload className="w-3.5 h-3.5" />
                     <span>Upload from device</span>
                     <input
@@ -1265,10 +1279,10 @@ export default function KycPage() {
                     type="button"
                     onClick={captureSnapshot}
                     disabled={cameraLoading || !!cameraError}
-                    className="w-14 h-14 rounded-full bg-cyan-400 hover:bg-cyan-300 text-slate-950 flex items-center justify-center shadow-xl shadow-cyan-500/40 hover:scale-105 active:scale-95 transition-all mx-auto disabled:opacity-40"
+                    className="w-14 h-14 rounded-full bg-cyan-400 hover:bg-cyan-300 text-zinc-950 flex items-center justify-center transition-all mx-auto disabled:opacity-40"
                     title="Take Snapshot"
                   >
-                    <div className="w-11 h-11 rounded-full border-2 border-slate-900 flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-full border-2 border-zinc-900 flex items-center justify-center">
                       <Camera className="w-5 h-5" />
                     </div>
                   </button>
@@ -1276,7 +1290,7 @@ export default function KycPage() {
                   <button
                     type="button"
                     onClick={closeCameraModal}
-                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs font-semibold transition-colors"
+                    className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white text-xs font-semibold transition-colors"
                   >
                     Cancel
                   </button>

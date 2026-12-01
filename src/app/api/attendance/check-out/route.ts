@@ -9,6 +9,13 @@ export async function POST(req: NextRequest) {
     if (authResult instanceof NextResponse) return authResult;
     const user = authResult;
 
+    if (user.activeRole === "CLIENT") {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Client accounts cannot check out." },
+        { status: 403 }
+      );
+    }
+
     const body = await req.json().catch(() => ({}));
     const parseResult = CheckOutSchema.safeParse(body);
     if (!parseResult.success) {
@@ -28,7 +35,7 @@ export async function POST(req: NextRequest) {
       success: true,
       data,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (error instanceof AttendanceServiceError) {
       return NextResponse.json(
         { success: false, error: error.message, details: error.details },

@@ -1,50 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
 import { AttendanceService, AttendanceServiceError } from "@/lib/attendance/attendanceService";
-import { AttendanceQuerySchema, CheckInSchema } from "@/lib/attendance/types";
+import { AttendanceQuerySchema, CheckInSchema, ALLOWED_BREAK_TYPES } from "@/lib/attendance/types";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
 import { prisma } from "@/lib/prisma";
 
 export async function GET(req: NextRequest) {
   try {
     const authResult = await requireAuth();
     if (authResult instanceof NextResponse) return authResult;
-    const user = authResult;
 
     const { searchParams } = new URL(req.url);
-    const rawQuery: Record<string, any> = {};
-
+    const rawQuery: Record<string, string> = {};
     for (const [key, value] of searchParams.entries()) {
-      if (value !== undefined && value !== "") {
-        rawQuery[key] = value;
-      }
+      if (value !== undefined && value !== "") rawQuery[key] = value;
     }
 
     const parseResult = AttendanceQuerySchema.safeParse(rawQuery);
     if (!parseResult.success) {
       return NextResponse.json(
-        {
-          success: false,
-          error: "Validation Error",
-          details: parseResult.error.flatten().fieldErrors,
-        },
+        { success: false, error: "Validation Error", details: parseResult.error.flatten().fieldErrors },
         { status: 400 }
       );
     }
 
-    const result = await AttendanceService.listAttendance(parseResult.data, user);
-
-    // Keep backwards compatibility for any client expecting "name"
-    const backwardsCompatibleData = result.data.map((item) => ({
-      ...item,
-      name: item.employeeName,
-    }));
-
+    const result = await AttendanceService.listAttendance(parseResult.data, authResult);
     return NextResponse.json({
       success: true,
-      data: backwardsCompatibleData,
+      data: result.data.map((item) => ({ ...item, name: item.employeeName })),
       pagination: result.pagination,
     });
-  } catch (error: any) {
+  } catch (error) {
     if (error instanceof AttendanceServiceError) {
       return NextResponse.json(
         { success: false, error: error.message, details: error.details },
@@ -62,11 +48,21 @@ export async function POST(req: Request) {
     if (authResult instanceof NextResponse) return authResult;
     const user = authResult;
 
-    const body = await req.json().catch(() => ({}));
-    const actionType = body.actionType;
+    if (user.activeRole === "CLIENT") {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
 
-    // Standardized check-in / check-out routing
+    const body = await req.json().catch(() => ({}));
+    const actionType = body?.actionType;
+
     if (actionType === "PUNCH_IN" || !actionType) {
+      const userAgent = req.headers.get("user-agent") || "";
+      if (/android|iphone|ipad|ipod|blackberry|iemobile|opera mini/i.test(userAgent)) {
+        return NextResponse.json(
+          { success: false, error: "Punch-in is restricted to Desktop/Laptop browsers." },
+          { status: 403 }
+        );
+      }
       const parsed = CheckInSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(
@@ -75,51 +71,71 @@ export async function POST(req: Request) {
         );
       }
       const data = await AttendanceService.checkIn(user, parsed.data);
-      return NextResponse.json({ success: true, data });
-    } else if (actionType === "PUNCH_OUT") {
+      return NextResponse.json({ success: true, data }, { status: 201 });
+    }
+
+    if (actionType === "PUNCH_OUT") {
       const data = await AttendanceService.checkOut(user, {
-        reason: body.notes || body.reason || "Punched out via API",
+        reason: typeof body?.notes === "string" ? body.notes : typeof body?.reason === "string" ? body.reason : undefined,
       });
       return NextResponse.json({ success: true, data });
-    } else if (actionType === "BREAK") {
+    }
+
+    if (actionType === "BREAK" || actionType === "RESUME") {
       if (!user.employeeId) {
         return NextResponse.json({ success: false, error: "Not associated with an employee profile" }, { status: 403 });
       }
-      const evt = await prisma.employeeStatusEvent.create({
-        data: {
-          employeeId: user.employeeId,
-          statusType: body.breakType || "BREAK",
-          startedAt: new Date(),
-          notes: body.notes || body.breakReason || "Tea / Lunch break",
-        },
-      });
-      return NextResponse.json({ success: true, data: evt });
-    } else if (actionType === "RESUME") {
-      if (!user.employeeId) {
-        return NextResponse.json({ success: false, error: "Not associated with an employee profile" }, { status: 403 });
-      }
-      // End active breaks
-      await prisma.employeeStatusEvent.updateMany({
+
+      const { startOfDay, endOfDay, dateKey } = getISTDayRange();
+      const openShift = await prisma.attendance.findFirst({
         where: {
           employeeId: user.employeeId,
-          endedAt: null,
-          statusType: { not: "WORKING" },
+          punchOut: null,
+          OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }],
         },
-        data: { endedAt: new Date() },
+        select: { id: true },
       });
-      const evt = await prisma.employeeStatusEvent.create({
-        data: {
-          employeeId: user.employeeId,
-          statusType: "WORKING",
-          startedAt: new Date(),
-          notes: body.task || "Resumed work sprint",
-        },
+
+      if (!openShift) {
+        return NextResponse.json(
+          { success: false, error: "No active open shift today. Please punch in first." },
+          { status: 400 }
+        );
+      }
+
+      const now = new Date();
+      if (actionType === "BREAK") {
+        const rawType = typeof body?.breakType === "string" ? body.breakType.trim() : "BREAK";
+        const safeType = (ALLOWED_BREAK_TYPES as readonly string[]).includes(rawType) ? rawType : "BREAK";
+        const notes = typeof body?.notes === "string" ? body.notes.slice(0, 300) : typeof body?.breakReason === "string" ? body.breakReason.slice(0, 300) : "Break";
+
+        const evt = await prisma.$transaction(async (tx) => {
+          await tx.employeeStatusEvent.updateMany({
+            where: { employeeId: user.employeeId!, endedAt: null },
+            data: { endedAt: now },
+          });
+          return tx.employeeStatusEvent.create({
+            data: { employeeId: user.employeeId!, statusType: safeType, startedAt: now, notes },
+          });
+        });
+        return NextResponse.json({ success: true, data: evt });
+      }
+
+      const taskNotes = typeof body?.task === "string" ? body.task.slice(0, 300) : "Resumed work sprint";
+      const evt = await prisma.$transaction(async (tx) => {
+        await tx.employeeStatusEvent.updateMany({
+          where: { employeeId: user.employeeId!, endedAt: null },
+          data: { endedAt: now },
+        });
+        return tx.employeeStatusEvent.create({
+          data: { employeeId: user.employeeId!, statusType: "WORKING", startedAt: now, notes: taskNotes },
+        });
       });
       return NextResponse.json({ success: true, data: evt });
     }
 
-    return NextResponse.json({ success: false, error: `Unsupported actionType: ${actionType}` }, { status: 400 });
-  } catch (error: any) {
+    return NextResponse.json({ success: false, error: `Unsupported actionType: ${String(actionType)}` }, { status: 400 });
+  } catch (error) {
     if (error instanceof AttendanceServiceError) {
       return NextResponse.json(
         { success: false, error: error.message, details: error.details },

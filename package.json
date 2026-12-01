@@ -1,6 +1,6 @@
 {
   "name": "ess-os",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev -p 3040",
@@ -9,9 +9,14 @@
     "rebuild": "powershell -ExecutionPolicy Bypass -File ./rebuild.ps1",
     "start": "next start -p 3040",
     "lint": "next lint",
+    "typecheck": "tsc --noEmit",
     "db:push": "prisma db push",
+    "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
+    "db:backfill:security": "tsx scripts/migrate-security-backfill.ts",
     "db:studio": "prisma studio",
+    "test:security": "tsx tests/security/red-team.spec.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {
@@ -21,11 +26,12 @@
     "bcryptjs": "^3.0.3",
     "clsx": "^2.1.1",
     "date-fns": "^3.6.0",
+    "exceljs": "^4.4.0",
     "firebase": "^12.18.0",
     "firebase-admin": "^14.3.0",
     "framer-motion": "^11.3.19",
     "lucide-react": "^0.424.0",
-    "next": "^14.2.5",
+    "next": "^15.5.29",
     "next-auth": "^4.24.15",
     "papaparse": "^5.6.0",
     "pdfkit": "^0.20.2",
@@ -33,8 +39,7 @@
     "react-dom": "^18.3.1",
     "recharts": "^2.12.7",
     "tailwind-merge": "^2.4.0",
-    "xlsx": "^0.18.5",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",
@@ -46,7 +51,7 @@
     "autoprefixer": "^10.4.20",
     "cross-env": "^10.1.0",
     "eslint": "^8.57.1",
-    "eslint-config-next": "^14.2.35",
+    "eslint-config-next": "^15.5.29",
     "postcss": "^8.4.40",
     "prisma": "^5.18.0",
     "tailwindcss": "^3.4.7",

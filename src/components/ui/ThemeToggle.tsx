@@ -1,42 +1,36 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Sun, Moon, Laptop } from "lucide-react";
+import { Sun, Moon, Monitor } from "lucide-react";
 
 type ThemeMode = "light" | "dark" | "system";
 
+function applyTheme(mode: ThemeMode) {
+  const root = document.documentElement;
+  const isDark =
+    mode === "dark" ||
+    (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  root.classList.toggle("dark", isDark);
+  root.classList.toggle("light", !isDark);
+}
+
 export function ThemeToggle() {
-  const [theme, setTheme] = useState<ThemeMode>("system");
+  const [theme, setTheme] = useState<ThemeMode>("light");
 
   useEffect(() => {
-    const saved = localStorage.getItem("ess-theme") as ThemeMode | null;
-    if (saved) {
-      setTheme(saved);
-      applyTheme(saved);
-    } else {
-      applyTheme("system");
-    }
-  }, []);
+    const saved = (localStorage.getItem("ess-theme") as ThemeMode | null) || "light";
+    setTheme(saved);
+    applyTheme(saved);
 
-  const applyTheme = (mode: ThemeMode) => {
-    const root = document.documentElement;
-    if (mode === "dark") {
-      root.classList.add("dark");
-      root.classList.remove("light");
-    } else if (mode === "light") {
-      root.classList.remove("dark");
-      root.classList.add("light");
-    } else {
-      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      if (prefersDark) {
-        root.classList.add("dark");
-        root.classList.remove("light");
-      } else {
-        root.classList.remove("dark");
-        root.classList.add("light");
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => {
+      if ((localStorage.getItem("ess-theme") || "light") === "system") {
+        applyTheme("system");
       }
-    }
-  };
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
   const handleSetTheme = (mode: ThemeMode) => {
     setTheme(mode);
@@ -44,43 +38,38 @@ export function ThemeToggle() {
     applyTheme(mode);
   };
 
+  const items: { id: ThemeMode; label: string; icon: React.ReactNode }[] = [
+    { id: "light", label: "Light mode", icon: <Sun className="w-3.5 h-3.5" /> },
+    { id: "dark", label: "Dark mode", icon: <Moon className="w-3.5 h-3.5" /> },
+    { id: "system", label: "System preference", icon: <Monitor className="w-3.5 h-3.5" /> },
+  ];
+
   return (
-    <div className="flex items-center gap-0.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80">
-      <button
-        onClick={() => handleSetTheme("light")}
-        className={`p-1.5 rounded-md text-xs font-semibold flex items-center gap-1 transition-all ${
-          theme === "light"
-            ? "bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-400 shadow-sm"
-            : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-        }`}
-        title="Light Mode"
-      >
-        <Sun className="w-3.5 h-3.5" />
-      </button>
-
-      <button
-        onClick={() => handleSetTheme("dark")}
-        className={`p-1.5 rounded-md text-xs font-semibold flex items-center gap-1 transition-all ${
-          theme === "dark"
-            ? "bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-400 shadow-sm"
-            : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-        }`}
-        title="Dark Mode"
-      >
-        <Moon className="w-3.5 h-3.5" />
-      </button>
-
-      <button
-        onClick={() => handleSetTheme("system")}
-        className={`p-1.5 rounded-md text-xs font-semibold flex items-center gap-1 transition-all ${
-          theme === "system"
-            ? "bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-400 shadow-sm"
-            : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-        }`}
-        title="System Preference"
-      >
-        <Laptop className="w-3.5 h-3.5" />
-      </button>
+    <div
+      role="group"
+      aria-label="Theme switcher"
+      className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800"
+    >
+      {items.map((item) => {
+        const active = theme === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => handleSetTheme(item.id)}
+            aria-label={item.label}
+            aria-pressed={active}
+            title={item.label}
+            className={`p-1.5 rounded-md transition-colors ${
+              active
+                ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 shadow-xs"
+                : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+            }`}
+          >
+            {item.icon}
+          </button>
+        );
+      })}
     </div>
   );
 }

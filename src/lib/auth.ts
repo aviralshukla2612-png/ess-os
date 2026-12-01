@@ -1,6 +1,6 @@
 import { prisma } from "./prisma";
 import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth-options";
+import { authOptions, SESSION_COOKIE_NAME } from "@/lib/auth-options";
 import { NextResponse } from "next/server";
 
 export type RoleContext = "OWNER" | "SALES" | "EMPLOYEE" | "CLIENT" | "SUB_ADMIN";
@@ -12,68 +12,95 @@ export interface CurrentUserSession {
   designation: string;
   department: string;
   activeRole: RoleContext;
-  subAdminPermissions?: string[];
+  subAdminPermissions: string[];
   avatarUrl: string | null;
   employeeId?: string;
 }
 
 /**
  * Retrieves the currently authenticated user based on the secure server session.
- * Does NOT accept a client-provided email or user ID.
- * Includes fallback to JWT getToken for resilient resolution behind reverse proxies.
+ * Verifies DB `isActive` and `tokenVersion` on every call so deactivated or
+ * credential-changed sessions are rejected immediately.
  */
 export async function getCurrentUser(): Promise<CurrentUserSession | null> {
+  let userId: string | undefined;
   let userEmail: string | undefined;
+  let tokenVersion: number | undefined;
 
   try {
     const session = await getServerSession(authOptions);
-    if (session?.user?.email) {
-      userEmail = session.user.email;
+    if (session?.user?.id || session?.user?.email) {
+      if ((session.user as any).role === "REVOKED") return null;
+      userId = session.user.id;
+      userEmail = session.user.email ?? undefined;
+      tokenVersion = session.user.tokenVersion;
     }
   } catch (err) {
-    console.warn("getServerSession error in getCurrentUser:", err);
+    console.warn("getServerSession notice:", err instanceof Error ? err.message : "session error");
   }
 
-  // Fallback to getToken if getServerSession failed or returned empty
-  if (!userEmail) {
+  // Fallback to JWT getToken using the exact custom cookieName
+  if (!userId && !userEmail) {
     try {
       const { cookies, headers } = await import("next/headers");
       const { getToken } = await import("next-auth/jwt");
-      const cookieStore = cookies();
+      const cookieStore = await cookies();
+      const headerStore = await headers();
       const allCookies = cookieStore.getAll();
       const token = await getToken({
         req: {
-          headers: Object.fromEntries(headers().entries()),
-          cookies: Object.fromEntries(allCookies.map(c => [c.name, c.value])),
+          headers: Object.fromEntries(headerStore.entries()),
+          cookies: Object.fromEntries(allCookies.map((c) => [c.name, c.value])),
         } as any,
         secret: process.env.NEXTAUTH_SECRET,
+        cookieName: SESSION_COOKIE_NAME,
       });
-      if (token?.email) {
-        userEmail = token.email as string;
+      if (token && !token.revoked) {
+        userId = (token.id as string) || undefined;
+        userEmail = (token.email as string) || undefined;
+        tokenVersion = typeof token.tokenVersion === "number" ? token.tokenVersion : undefined;
       }
-    } catch (tokenErr) {
-      console.warn("getToken fallback error in getCurrentUser:", tokenErr);
+    } catch {
+      // Ignore fallback failures cleanly
     }
   }
 
-  if (!userEmail) {
+  if (!userId && !userEmail) {
     return null;
   }
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { email: userEmail },
-      include: { employeeProfile: true },
+    const user = await prisma.user.findFirst({
+      where: userId ? { id: userId } : { email: userEmail },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        designation: true,
+        department: true,
+        activeRole: true,
+        subAdminPermissions: true,
+        tokenVersion: true,
+        avatarUrl: true,
+        isActive: true,
+        employeeProfile: { select: { id: true } },
+      },
     });
 
     if (!user || !user.isActive) return null;
+    if (tokenVersion !== undefined && user.tokenVersion !== tokenVersion) {
+      return null;
+    }
 
     let parsedPermissions: string[] = [];
     try {
       if (user.subAdminPermissions) {
-        parsedPermissions = JSON.parse(user.subAdminPermissions);
+        const parsed = JSON.parse(user.subAdminPermissions);
+        if (Array.isArray(parsed)) parsedPermissions = parsed;
       }
-    } catch {}
+    } catch {
+      parsedPermissions = [];
+    }
 
     return {
       id: user.id,
@@ -93,8 +120,8 @@ export async function getCurrentUser(): Promise<CurrentUserSession | null> {
 }
 
 /**
- * Standardized auth helper for APIs. 
- * Returns the CurrentUserSession, or a 401 NextResponse if unauthenticated.
+ * Standardized auth helper for APIs.
+ * Returns CurrentUserSession or a sanitized 401 NextResponse.
  */
 export async function requireAuth(): Promise<CurrentUserSession | NextResponse> {
   try {
@@ -103,16 +130,19 @@ export async function requireAuth(): Promise<CurrentUserSession | NextResponse> 
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
     return user;
-  } catch (err: any) {
+  } catch (err) {
     console.error("requireAuth error:", err);
-    return NextResponse.json({ success: false, error: "Authentication check failed: " + (err?.message || "Unknown error") }, { status: 500 });
+    return NextResponse.json({ success: false, error: "Authentication check failed" }, { status: 500 });
   }
 }
 
 /**
- * Standardized role authorization helper for APIs.
- * Returns the CurrentUserSession if they have the role, or a 401/403 NextResponse otherwise.
- * For SUB_ADMIN, permits access to OWNER routes if they have the required module permission.
+ * Standardized Zero-Trust RBAC helper for APIs.
+ * FAIL-CLOSED for SUB_ADMIN:
+ * - OWNER always passes.
+ * - SUB_ADMIN ONLY inherits OWNER-level routes if `requiredModule` is explicitly specified
+ *   AND present in `user.subAdminPermissions`. Omitting `requiredModule` denies SUB_ADMIN
+ *   unless `"SUB_ADMIN"` is explicitly included in `allowedRoles` for module-agnostic actions.
  */
 export async function requireRole(
   allowedRoles: RoleContext[],
@@ -123,30 +153,34 @@ export async function requireRole(
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  // Owner always has universal access
   if (user.activeRole === "OWNER") {
     return user;
   }
 
-  // Sub-Admin role verification
   if (user.activeRole === "SUB_ADMIN") {
-    if (allowedRoles.includes("SUB_ADMIN") || allowedRoles.includes("OWNER")) {
-      if (requiredModule) {
-        const hasPerm = user.subAdminPermissions?.includes(requiredModule);
-        if (!hasPerm) {
-          return NextResponse.json(
-            { success: false, error: `Forbidden: Sub-Admin lacks '${requiredModule}' access.` },
-            { status: 403 }
-          );
+    if (requiredModule) {
+      if (allowedRoles.includes("OWNER") || allowedRoles.includes("SUB_ADMIN")) {
+        if (user.subAdminPermissions.includes(requiredModule)) {
+          return user;
         }
+        return NextResponse.json(
+          { success: false, error: `Forbidden: Missing '${requiredModule}' module permission.` },
+          { status: 403 }
+        );
       }
+    } else if (allowedRoles.includes("SUB_ADMIN")) {
       return user;
     }
+    return NextResponse.json({ success: false, error: "Forbidden: Insufficient Permissions" }, { status: 403 });
   }
-  
+
   if (!allowedRoles.includes(user.activeRole)) {
     return NextResponse.json({ success: false, error: "Forbidden: Insufficient Permissions" }, { status: 403 });
   }
-  
+
   return user;
+}
+
+export function hasSubAdminModule(user: CurrentUserSession, moduleId: string): boolean {
+  return user.activeRole === "OWNER" || (user.activeRole === "SUB_ADMIN" && user.subAdminPermissions.includes(moduleId));
 }

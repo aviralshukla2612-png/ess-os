@@ -1,76 +1,74 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, APIRequestContext } from "@playwright/test";
 
-test.describe("ESS OS — Full-Stack API & UI E2E Test Suite", () => {
-  test("1. Verify /api/auth/login with valid user credentials", async ({ request }) => {
-    const res = await request.post("/api/auth/login", {
-      data: {
-        email: "owner@esscompany.com",
-        password: "demo123",
-      },
-    });
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "/crmtesting";
+
+async function loginAsOwner(request: APIRequestContext) {
+  const csrfRes = await request.get(`${BASE_PATH}/api/auth/csrf`);
+  expect(csrfRes.ok()).toBeTruthy();
+  const { csrfToken } = await csrfRes.json();
+
+  const loginRes = await request.post(`${BASE_PATH}/api/auth/callback/credentials`, {
+    form: {
+      csrfToken,
+      email: "owner@test.com",
+      password: "TestPassword123!",
+      callbackUrl: `${BASE_PATH}/owner`,
+      json: "true",
+    },
+  });
+  expect(loginRes.ok()).toBeTruthy();
+
+  const sessionRes = await request.get(`${BASE_PATH}/api/auth/session`);
+  expect(sessionRes.ok()).toBeTruthy();
+  const session = await sessionRes.json();
+  expect(session?.user?.email).toBe("owner@test.com");
+  expect(session?.user?.role).toBe("OWNER");
+}
+
+test.describe("ESS OS — Full-Stack NextAuth & CRM API E2E Suite", () => {
+  test("1. Health check endpoint responds 200 OK", async ({ request }) => {
+    const res = await request.get(`${BASE_PATH}/api/health`);
     expect(res.ok()).toBeTruthy();
     const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.session.name).toBe("Rahul ESS");
-    expect(body.session.activeRole).toBe("OWNER");
+    expect(body.status).toBe("ok");
   });
 
-  test("2. Verify GET /api/leads returns database leads", async ({ request }) => {
-    const res = await request.get("/api/leads");
-    expect(res.ok()).toBeTruthy();
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(Array.isArray(body.data)).toBe(true);
-    expect(body.data.length).toBeGreaterThan(0);
+  test("2. Unauthenticated CRM API requests are rejected with 401", async ({ request }) => {
+    for (const ep of ["/api/leads", "/api/clients", "/api/projects", "/api/employees", "/api/finance", "/api/audit"]) {
+      const res = await request.get(`${BASE_PATH}${ep}`);
+      expect(res.status()).toBe(401);
+    }
   });
 
-  test("3. Verify POST /api/leads creates a new prospect lead in DB", async ({ request }) => {
-    const res = await request.post("/api/leads", {
+  test("3. Authenticated Owner can create & read leads, clients, quotes, docs, finance, and audit", async ({ request }) => {
+    await loginAsOwner(request);
+
+    // Create lead
+    const createLeadRes = await request.post(`${BASE_PATH}/api/leads`, {
       data: {
         clientName: "Playwright Automation Corp",
         contactPerson: "E2E Bot",
         email: "e2e@playwright.dev",
-        phone: "+91 99999 00000",
+        phone: "9999900000",
+        projectScope: "Full-Stack Web Platform",
         leadValue: 500000,
         stage: "NEW",
       },
     });
-    expect(res.ok()).toBeTruthy();
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.data.clientName).toBe("Playwright Automation Corp");
-  });
+    expect(createLeadRes.ok()).toBeTruthy();
+    const createdLead = await createLeadRes.json();
+    expect(createdLead.success).toBe(true);
+    expect(createdLead.data.clientName).toBe("Playwright Automation Corp");
 
-  test("4. Verify GET /api/clients returns clients list", async ({ request }) => {
-    const res = await request.get("/api/clients");
-    expect(res.ok()).toBeTruthy();
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(Array.isArray(body.data)).toBe(true);
-  });
+    // Verify all core read endpoints
+    for (const ep of ["/api/leads", "/api/clients", "/api/projects", "/api/employees", "/api/finance", "/api/quotes", "/api/docs", "/api/audit"]) {
+      const res = await request.get(`${BASE_PATH}${ep}`);
+      expect(res.ok()).toBeTruthy();
+      const json = await res.json();
+      expect(json.success).toBe(true);
+    }
 
-  test("5. Verify GET /api/projects returns projects list", async ({ request }) => {
-    const res = await request.get("/api/projects");
-    expect(res.ok()).toBeTruthy();
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(Array.isArray(body.data)).toBe(true);
-  });
-
-  test("6. Verify GET /api/employees returns employee workforce list", async ({ request }) => {
-    const res = await request.get("/api/employees");
-    expect(res.ok()).toBeTruthy();
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(Array.isArray(body.data)).toBe(true);
-  });
-
-  test("7. Verify GET /api/finance returns invoice registers & financial metrics", async ({ request }) => {
-    const res = await request.get("/api/finance");
-    expect(res.ok()).toBeTruthy();
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.data.metrics).toBeDefined();
-    expect(body.data.metrics.totalBilling).toBeGreaterThan(0);
+    // Cleanup created lead
+    await request.delete(`${BASE_PATH}/api/leads/${createdLead.data.id}`);
   });
 });

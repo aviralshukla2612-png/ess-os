@@ -1,23 +1,40 @@
-import * as admin from 'firebase-admin';
-import { getApps, initializeApp, cert } from 'firebase-admin/app';
-import { getMessaging } from 'firebase-admin/messaging';
+import { getApps, initializeApp, cert } from "firebase-admin/app";
+import { getMessaging, type Messaging } from "firebase-admin/messaging";
 
-// Protect against multiple initialization in development mode
-if (!getApps().length) {
+let initialized = getApps().length > 0;
+
+function ensureFirebaseAdmin(): boolean {
+  if (initialized) return true;
+  const projectId = process.env.FIREBASE_PROJECT_ID;
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
+
+  if (!projectId || !clientEmail || !privateKey) {
+    return false;
+  }
+
   try {
-    initializeApp({
-      credential: cert({
-        projectId: process.env.FIREBASE_PROJECT_ID,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-        // Replace literal \n in the key with actual newlines
-        privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-      }),
-    });
+    if (!getApps().length) {
+      initializeApp({
+        credential: cert({
+          projectId,
+          clientEmail,
+          privateKey,
+        }),
+      });
+    }
+    initialized = true;
+    return true;
   } catch (error) {
-    console.error('Firebase admin initialization error', error);
+    console.error("Firebase admin initialization error:", error);
+    return false;
   }
 }
 
 export const firebaseAdmin = {
-  messaging: () => getMessaging(),
+  isConfigured: () => ensureFirebaseAdmin(),
+  messaging: (): Messaging | null => {
+    if (!ensureFirebaseAdmin()) return null;
+    return getMessaging();
+  },
 };

@@ -1,74 +1,120 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
-import { clientSchema } from "@/lib/validations";
+import { clientSchema, parsePaginationParams } from "@/lib/validations";
+import { logActivityEvent } from "@/lib/events";
+import crypto from "crypto";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  const authRes = await requireRole(["OWNER", "SALES"]);
+export async function GET(req: Request) {
+  const authRes = await requireRole(["OWNER", "SALES"], "clients");
   if (authRes instanceof NextResponse) return authRes;
 
   try {
-    const clients = await prisma.client.findMany({
-      orderBy: { createdAt: "desc" },
-      include: {
-        contacts: true,
-        projects: true,
-        invoices: true,
-      },
+    const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 50, 100);
+    const search = (searchParams.get("search") || "").trim();
+
+    const where: any = {};
+    if (search) {
+      where.OR = [
+        { companyName: { contains: search } },
+        { clientNumber: { contains: search } },
+        { email: { contains: search } },
+        { phone: { contains: search } },
+      ];
+    }
+
+    const [total, clients] = await Promise.all([
+      prisma.client.count({ where }),
+      prisma.client.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        include: {
+          contacts: true,
+          projects: { select: { id: true, status: true, name: true, projectNumber: true } },
+          invoices: { select: { id: true, grandTotal: true, status: true } },
+          portalTokens: {
+            where: { isActive: true, expiresAt: { gt: new Date() } },
+            orderBy: { createdAt: "desc" },
+            take: 1,
+          },
+          clientNotes: {
+            include: { author: { select: { name: true } } },
+            orderBy: { createdAt: "desc" },
+            take: 10,
+          },
+        },
+      }),
+    ]);
+
+    const formatted = clients.map((c) => {
+      const paidBilling = Math.max(0, (c.totalBusiness || 0) - (c.outstandingBalance || 0));
+      return {
+        id: c.id,
+        clientCode: c.clientNumber,
+        companyName: c.companyName,
+        contactPerson: c.contacts[0]?.name || "Primary Contact",
+        email: c.email,
+        phone: c.phone,
+        billingAddress: c.billingAddress || "",
+        taxId: c.taxId || "",
+        totalBilling: c.totalBusiness || 0,
+        paidBilling,
+        pendingBilling: c.outstandingBalance || 0,
+        status: "ACTIVE",
+        portalToken: c.portalTokens[0]?.token || null,
+        activeProjects: c.projects.filter((p) => p.status !== "COMPLETED" && p.status !== "CANCELLED").map((p) => p.id),
+        completedProjects: c.projects.filter((p) => p.status === "COMPLETED").map((p) => p.id),
+        invoices: c.invoices.map((i) => i.id),
+        notes: c.clientNotes.map((n) => ({
+          id: n.id,
+          author: n.author?.name || "Team Member",
+          text: n.content,
+          time: n.createdAt.toISOString(),
+        })),
+      };
     });
 
-    const formatted = clients.map((c) => ({
-      id: c.id,
-      clientCode: c.clientNumber,
-      companyName: c.companyName,
-      contactPerson: c.contacts[0]?.name || "Primary Contact",
-      email: c.email,
-      phone: c.phone,
-      industry: "E-Commerce & Technology",
-      totalBilling: c.totalBusiness,
-      paidBilling: c.totalBusiness - c.outstandingBalance,
-      pendingBilling: c.outstandingBalance,
-      status: "ACTIVE",
-      portalToken: `token-${c.id}`,
-      activeProjects: c.projects.map((p) => p.id),
-      completedProjects: [],
-      invoices: c.invoices.map((i) => i.id),
-      notes: c.notes ? [{ id: "n1", author: "Rahul ESS", text: c.notes, time: "Aug 1" }] : [],
-    }));
-
-    return NextResponse.json({ success: true, data: formatted });
+    return NextResponse.json({
+      success: true,
+      data: formatted,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
   } catch (error) {
-    return NextResponse.json({ success: false, error: "Failed to fetch clients from database" }, { status: 500 });
+    console.error("GET /api/clients error:", error);
+    return NextResponse.json({ success: false, error: "Failed to fetch clients" }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
-  const authRes = await requireRole(["OWNER", "SALES"]);
+  const authRes = await requireRole(["OWNER", "SALES"], "clients");
   if (authRes instanceof NextResponse) return authRes;
 
   try {
-    const body = await req.json();
-    
-    // Zod validation
-    const parsed = clientSchema.safeParse(body);
+    const rawBody = await req.json().catch(() => null);
+    const parsed = clientSchema.safeParse(rawBody);
     if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: "Validation failed", details: parsed.error.format() },
+        { success: false, error: parsed.error.issues[0]?.message || "Validation failed" },
         { status: 400 }
       );
     }
-    
+
     const validData = parsed.data;
-    const clientCount = await prisma.client.count();
+    const uniqueCode = `CLT-${Date.now().toString().slice(-5)}${crypto.randomInt(10, 99)}`;
 
     const newClient = await prisma.client.create({
       data: {
-        clientNumber: `CLT-00${clientCount + 1}`,
+        clientNumber: uniqueCode,
         companyName: validData.companyName,
         email: validData.email,
         phone: validData.phone,
+        billingAddress: validData.billingAddress || null,
+        taxId: validData.taxId || null,
+        notes: validData.notes || null,
         totalBusiness: validData.totalBilling,
         outstandingBalance: validData.totalBilling,
         createdById: authRes.id,
@@ -84,33 +130,43 @@ export async function POST(req: Request) {
           ],
         },
       },
-      include: {
-        contacts: true,
-      },
+      include: { contacts: true },
     });
 
-    return NextResponse.json({
-      success: true,
-      data: {
-        id: newClient.id,
-        clientCode: newClient.clientNumber,
-        companyName: newClient.companyName,
-        contactPerson: newClient.contacts[0]?.name || "CEO",
-        email: newClient.email,
-        phone: newClient.phone,
-        industry: body.industry || "General Industry",
-        totalBilling: newClient.totalBusiness,
-        paidBilling: 0,
-        pendingBilling: newClient.outstandingBalance,
-        status: "ACTIVE",
-        portalToken: `token-${newClient.id}`,
-        activeProjects: [],
-        completedProjects: [],
-        invoices: [],
-        notes: [],
-      },
+    await logActivityEvent({
+      eventType: "CLIENT_CREATED",
+      actorId: authRes.id,
+      entityType: "CLIENT",
+      entityId: newClient.id,
+      clientId: newClient.id,
+      metadata: { clientNumber: newClient.clientNumber, companyName: newClient.companyName },
     });
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          id: newClient.id,
+          clientCode: newClient.clientNumber,
+          companyName: newClient.companyName,
+          contactPerson: newClient.contacts[0]?.name || validData.contactPerson,
+          email: newClient.email,
+          phone: newClient.phone,
+          totalBilling: newClient.totalBusiness,
+          paidBilling: 0,
+          pendingBilling: newClient.outstandingBalance,
+          status: "ACTIVE",
+          portalToken: null,
+          activeProjects: [],
+          completedProjects: [],
+          invoices: [],
+          notes: [],
+        },
+      },
+      { status: 201 }
+    );
   } catch (error) {
+    console.error("POST /api/clients error:", error);
     return NextResponse.json({ success: false, error: "Failed to create client" }, { status: 500 });
   }
 }

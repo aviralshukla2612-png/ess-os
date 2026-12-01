@@ -1,30 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { requireRole } from "@/lib/auth";
 import { AttendanceService, AttendanceServiceError } from "@/lib/attendance/attendanceService";
+import { isValidCalendarDateString } from "@/lib/attendance/dateUtils";
 
 export async function GET(req: NextRequest) {
-  try {
-    const authResult = await requireAuth();
-    if (authResult instanceof NextResponse) return authResult;
-    const user = authResult;
+  const authResult = await requireRole(["OWNER"], "attendance");
+  if (authResult instanceof NextResponse) return authResult;
 
+  try {
     const { searchParams } = new URL(req.url);
     const dateParam = searchParams.get("date") || undefined;
 
-    if (dateParam && !/^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+    if (dateParam && !isValidCalendarDateString(dateParam)) {
       return NextResponse.json(
-        { success: false, error: "Invalid date format. Expected YYYY-MM-DD." },
+        { success: false, error: "Invalid date format. Expected valid YYYY-MM-DD." },
         { status: 400 }
       );
     }
 
-    const summary = await AttendanceService.getAttendanceSummary(dateParam, user);
-
-    return NextResponse.json({
-      success: true,
-      data: summary,
-    });
-  } catch (error: any) {
+    const summary = await AttendanceService.getAttendanceSummary(dateParam, authResult);
+    return NextResponse.json({ success: true, data: summary });
+  } catch (error) {
     if (error instanceof AttendanceServiceError) {
       return NextResponse.json(
         { success: false, error: error.message, details: error.details },

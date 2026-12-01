@@ -1,55 +1,106 @@
 import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
+import { enforceRateLimit, RATE_LIMIT_TIERS } from "@/lib/rateLimit";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { z } from "zod";
+
+const aiQuerySchema = z.object({
+  prompt: z.string().trim().min(1).max(500).optional(),
+  query: z.string().trim().min(1).max(500).optional(),
+});
 
 export async function POST(req: Request) {
+  const authRes = await requireRole(["OWNER"], "overview");
+  if (authRes instanceof NextResponse) return authRes;
+
+  const rateLimited = enforceRateLimit(req, RATE_LIMIT_TIERS.AI, authRes.id);
+  if (rateLimited) return rateLimited;
+
   try {
-    const authRes = await requireRole(["OWNER"]);
-    if (authRes instanceof NextResponse) return authRes;
+    const rawBody = await req.json().catch(() => null);
+    const parsed = aiQuerySchema.safeParse(rawBody);
+    const rawText = parsed.success ? parsed.data.prompt || parsed.data.query || "" : "";
 
-    const { prompt } = await req.json();
-
-    const lower = (prompt || "").toLowerCase();
-
-    let responseText = "";
-
-    if (lower.includes("brief") || lower.includes("morning") || lower.includes("today")) {
-      responseText = `Good morning Rahul.
-
-Here is your ESS OS Executive Morning Brief for today:
-1. 👥 **14 / 16 Employees Present** (2 on scheduled leave).
-2. 🚀 **17 Active Projects** (12 on track, 3 at risk, 2 delayed).
-3. 🔴 **Project ABC is 2 days delayed**: Backend testing is waiting on Razorpay production credentials from Rajesh Mehta (Client).
-4. 💰 **₹85,000 Overdue**: Invoice INV-2026-002 for ABC Retailers is overdue by 3 days.
-5. 📞 **7 Sales Follow-ups** scheduled today by Karan Verma.`;
-
-    } else if (lower.includes("delay") || lower.includes("abc") || lower.includes("risk")) {
-      responseText = `Analysing delay factors for **Project ABC (ABC E-Commerce Storefront & Mobile API)**:
-
-• **Calculated Weighted Progress**: 72% (Planning 100%, Design 100%, Development 68%, QA 20%).
-• **Primary Root Causes**:
-  1. **Credential Dependency**: Production Razorpay API credentials were delivered 2 days late by client.
-  2. **Approved Scope Change (CR-2026-001)**: Client added multi-address shipping & gift messaging (+4 days timeline impact, +₹25,000).
-  3. **Historical Team Adjustment**: Priya Desai completed UI/UX and was reassigned on July 20th; Dev Patel is handling full-stack integration.
-• **Recommended Owner Action**: Contact Rajesh Mehta to verify production webhook endpoints & follow up on overdue Milestone 2 invoice (₹1,00,000).`;
-    } else if (lower.includes("payment") || lower.includes("money") || lower.includes("due") || lower.includes("invoice")) {
-      responseText = `Financial Summary from ESS OS Engine:
-
-• **Total Pipeline Value**: ₹14,80,000 across 14 sales leads.
-• **Upcoming Collections (August)**: ₹3,20,000 across 4 milestones.
-• **Overdue Amount**: ₹85,000 (ABC Retailers Pvt Ltd - Milestone 2 Invoice INV-2026-002).
-• **Received This Month**: ₹1,00,000 (Milestone 1 Advance for Project ABC).`;
-    } else {
-      responseText = `ESS AI Analysis:
-
-Based on recorded system events:
-• All employee work sessions, stage checklists, and meeting decision logs are up to date.
-• Project ABC is at 72% progress.
-
-• You can ask me: "Why is Project ABC delayed?", "Show morning brief", or "Which payments are overdue?".`;
+    if (!rawText) {
+      return NextResponse.json({ success: false, error: "Prompt is required" }, { status: 400 });
     }
 
-    return NextResponse.json({ success: true, answer: responseText });
+    const q = rawText.toLowerCase();
+    const now = new Date();
+    const { startOfDay, endOfDay } = getISTDayRange();
+
+    const [
+      activeEmployees,
+      todayAttendance,
+      overdueInvoices,
+      activeProjects,
+      openLeads,
+      pendingLeaves,
+      pendingPunchOuts,
+    ] = await Promise.all([
+      prisma.employee.count({ where: { status: "ACTIVE", user: { isActive: true } } }),
+      prisma.attendance.count({ where: { date: { gte: startOfDay, lte: endOfDay } } }),
+      prisma.invoice.findMany({
+        where: { OR: [{ status: "OVERDUE" }, { status: "UNPAID", dueDate: { lt: now } }] },
+        select: { invoiceNumber: true, grandTotal: true, client: { select: { companyName: true } } },
+        take: 10,
+      }),
+      prisma.project.findMany({
+        where: { status: { in: ["IN_PROGRESS", "PLANNING"] } },
+        select: { name: true, progressPercentage: true, priority: true },
+        orderBy: { updatedAt: "desc" },
+        take: 10,
+      }),
+      prisma.lead.aggregate({
+        where: { status: { notIn: ["WON", "LOST"] } },
+        _count: { id: true },
+        _sum: { expectedValue: true },
+      }),
+      prisma.leaveRequest.count({ where: { status: "PENDING" } }),
+      prisma.attendance.count({ where: { punchOutRequestStatus: "PENDING" } }),
+    ]);
+
+    const overdueSum = overdueInvoices.reduce((s, i) => s + (i.grandTotal || 0), 0);
+    const pipelineVal = openLeads._sum.expectedValue || 0;
+    let reply = "";
+
+    if (q.includes("overdue") || q.includes("payment") || q.includes("invoice") || q.includes("finance")) {
+      if (overdueInvoices.length === 0) {
+        reply = "All invoices are currently up to date — zero overdue payments recorded.";
+      } else {
+        const list = overdueInvoices
+          .slice(0, 5)
+          .map((i) => `• ${i.invoiceNumber} (${i.client.companyName}): ₹${i.grandTotal.toLocaleString("en-IN")}`)
+          .join("\n");
+        reply = `**Finance Pulse (${overdueInvoices.length} Overdue | Total: ₹${overdueSum.toLocaleString("en-IN")}):**\n${list}`;
+      }
+    } else if (q.includes("attendance") || q.includes("team") || q.includes("present") || q.includes("leave")) {
+      reply = `**Live Workforce Pulse:**\n• Checked in today (IST): **${todayAttendance} / ${activeEmployees}** active employees.\n• Pending leave approvals: **${pendingLeaves}**\n• Pending early punch-out requests: **${pendingPunchOuts}**`;
+    } else if (q.includes("lead") || q.includes("sales") || q.includes("pipeline")) {
+      reply = `**Sales Pipeline Summary:**\n• Active open leads: **${openLeads._count.id}**\n• Expected pipeline value: **₹${pipelineVal.toLocaleString("en-IN")}**`;
+    } else if (q.includes("project") || q.includes("progress")) {
+      const list =
+        activeProjects.length > 0
+          ? activeProjects
+              .slice(0, 5)
+              .map((p) => `• **${p.name}** (${p.priority}): ${Math.round(p.progressPercentage)}% complete`)
+              .join("\n")
+          : "No active projects found.";
+      reply = `**Active Projects (${activeProjects.length}):**\n${list}`;
+    } else {
+      reply = `**ESS OS Live Executive Summary:**\n• **Workforce:** ${todayAttendance}/${activeEmployees} active staff punched in today.\n• **Projects:** ${activeProjects.length} active projects in delivery.\n• **Sales Pipeline:** ${openLeads._count.id} open leads worth ₹${pipelineVal.toLocaleString("en-IN")}.\n• **Finance:** ${overdueInvoices.length} overdue invoice(s) totaling ₹${overdueSum.toLocaleString("en-IN")}.\n• **Approvals Queue:** ${pendingLeaves} leave request(s), ${pendingPunchOuts} early punch-out request(s).`;
+    }
+
+    return NextResponse.json({
+      success: true,
+      data: {
+        reply,
+        timestamp: new Date().toISOString(),
+      },
+    });
   } catch (error) {
-    return NextResponse.json({ success: false, error: "Failed to generate AI response" }, { status: 500 });
+    console.error("POST /api/ai/query error:", error);
+    return NextResponse.json({ success: false, error: "AI query failed" }, { status: 500 });
   }
 }

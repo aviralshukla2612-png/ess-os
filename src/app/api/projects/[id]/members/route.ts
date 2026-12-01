@@ -1,54 +1,80 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAuth } from "@/lib/auth";
+import { requireRole } from "@/lib/auth";
 import { createAndSendNotification } from "@/lib/notifications";
+import { logActivityEvent } from "@/lib/events";
+import { z } from "zod";
 
-export async function POST(req: Request, { params }: { params: { id: string } }) {
-  const authRes = await requireAuth();
+const memberItemSchema = z.object({
+  employeeId: z.string().trim().min(1),
+  roleInProject: z.string().trim().min(1).max(80).default("Member"),
+  compensationAmount: z.coerce.number().finite().nonnegative().max(100_000_000).optional(),
+});
+
+const SAFE_USER_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  designation: true,
+  department: true,
+  avatarUrl: true,
+  activeRole: true,
+} as const;
+
+export async function POST(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const authRes = await requireRole(["OWNER"], "projects");
   if (authRes instanceof NextResponse) return authRes;
 
   try {
-    const body = await req.json();
-    const projectId = params.id;
+    const { id: projectId } = await context.params;
+    const body = await req.json().catch(() => null);
+    if (!body) {
+      return NextResponse.json({ success: false, error: "Invalid request body" }, { status: 400 });
+    }
 
-    const project = await prisma.project.findUnique({
-      where: { id: projectId },
+    const project = await prisma.project.findFirst({
+      where: { OR: [{ id: projectId }, { projectNumber: projectId }] },
       select: { id: true, name: true },
     });
-
     if (!project) {
       return NextResponse.json({ success: false, error: "Project not found" }, { status: 404 });
     }
 
-    // Accepts either single employeeId or array employeeIds
-    const employeeList: { employeeId: string; role?: string; compensationAmount?: number }[] = [];
+    const rawList: any[] = [];
     if (Array.isArray(body.employeeIds)) {
-      body.employeeIds.forEach((item: any) => {
+      for (const item of body.employeeIds.slice(0, 50)) {
         if (typeof item === "string") {
-          employeeList.push({ employeeId: item, role: body.roleInProject || "Member" });
-        } else if (item && item.employeeId) {
-          employeeList.push({
+          rawList.push({ employeeId: item, roleInProject: body.roleInProject || "Member" });
+        } else if (item && typeof item === "object") {
+          rawList.push({
             employeeId: item.employeeId,
-            role: item.roleInProject || body.roleInProject || "Member",
-            compensationAmount: item.compensationAmount ? Number(item.compensationAmount) : undefined,
+            roleInProject: item.roleInProject || body.roleInProject || "Member",
+            compensationAmount: item.compensationAmount,
           });
         }
-      });
+      }
     } else if (body.employeeId) {
-      employeeList.push({
+      rawList.push({
         employeeId: body.employeeId,
-        role: body.roleInProject || "Member",
-        compensationAmount: body.compensationAmount ? Number(body.compensationAmount) : undefined,
+        roleInProject: body.roleInProject || "Member",
+        compensationAmount: body.compensationAmount,
       });
     }
 
-    if (employeeList.length === 0) {
-      return NextResponse.json({ success: false, error: "No valid employeeId provided" }, { status: 400 });
+    const parsedList = z.array(memberItemSchema).min(1).max(50).safeParse(rawList);
+    if (!parsedList.success) {
+      return NextResponse.json(
+        { success: false, error: parsedList.error.issues[0]?.message || "No valid employeeId provided" },
+        { status: 400 }
+      );
     }
 
     const assignedMembers: any[] = [];
 
-    for (const item of employeeList) {
+    for (const item of parsedList.data) {
       const emp = await prisma.employee.findFirst({
         where: {
           OR: [
@@ -57,68 +83,79 @@ export async function POST(req: Request, { params }: { params: { id: string } })
             { employeeIdCode: item.employeeId },
           ],
         },
+        select: { id: true, userId: true },
       });
-      const resolvedEmployeeId = emp ? emp.id : item.employeeId;
+
+      if (!emp) {
+        return NextResponse.json(
+          { success: false, error: `Employee '${item.employeeId}' not found` },
+          { status: 404 }
+        );
+      }
 
       const existingMembership = await prisma.projectMembership.findFirst({
-        where: {
-          projectId,
-          OR: [
-            { employeeId: resolvedEmployeeId },
-            { employeeId: item.employeeId },
-          ],
-        },
+        where: { projectId: project.id, employeeId: emp.id },
       });
 
-      let membership;
-      if (existingMembership) {
-        // Reactivate without replacing or deactivating others
-        membership = await prisma.projectMembership.update({
-          where: { id: existingMembership.id },
-          data: {
-            employeeId: resolvedEmployeeId,
-            isActive: true,
-            roleInProject: item.role || existingMembership.roleInProject,
-            compensationAmount: item.compensationAmount !== undefined ? item.compensationAmount : existingMembership.compensationAmount,
-            removedAt: null,
-            removedById: null,
-            removalReason: null,
-            assignedById: authRes.id,
-          },
-          include: {
-            employee: { include: { user: true } },
-          },
-        });
-      } else {
-        membership = await prisma.projectMembership.create({
-          data: {
-            projectId,
-            employeeId: resolvedEmployeeId,
-            roleInProject: item.role || "Member",
-            compensationAmount: item.compensationAmount,
-            isActive: true,
-            assignedById: authRes.id,
-          },
-          include: {
-            employee: { include: { user: true } },
-          },
-        });
-      }
-
-      // Notify the assigned employee
-      if (membership.employee?.userId && membership.employee.userId !== authRes.id) {
-        await createAndSendNotification({
-          recipientId: membership.employee.userId,
-          title: `👥 Added to Team: ${project.name}`,
-          message: `You have been assigned to project "${project.name}" as ${membership.roleInProject}.`,
-          type: "PROJECT_ASSIGNMENT",
-          urgency: "HIGH",
-          linkUrl: `/projects/${project.id}`,
-        });
-      }
+      const membership = existingMembership
+        ? await prisma.projectMembership.update({
+            where: { id: existingMembership.id },
+            data: {
+              isActive: true,
+              roleInProject: item.roleInProject || existingMembership.roleInProject,
+              compensationAmount:
+                item.compensationAmount !== undefined
+                  ? item.compensationAmount
+                  : existingMembership.compensationAmount,
+              removedAt: null,
+              removedById: null,
+              removalReason: null,
+              assignedById: authRes.id,
+            },
+            include: {
+              employee: { select: { id: true, userId: true, employeeIdCode: true, user: { select: SAFE_USER_SELECT } } },
+            },
+          })
+        : await prisma.projectMembership.create({
+            data: {
+              projectId: project.id,
+              employeeId: emp.id,
+              roleInProject: item.roleInProject,
+              compensationAmount: item.compensationAmount,
+              isActive: true,
+              assignedById: authRes.id,
+            },
+            include: {
+              employee: { select: { id: true, userId: true, employeeIdCode: true, user: { select: SAFE_USER_SELECT } } },
+            },
+          });
 
       assignedMembers.push(membership);
     }
+
+    await Promise.allSettled(
+      assignedMembers
+        .filter((m) => m.employee?.userId && m.employee.userId !== authRes.id)
+        .map((m) =>
+          createAndSendNotification({
+            recipientId: m.employee.userId,
+            title: `Added to Team: ${project.name}`,
+            message: `You have been assigned to project "${project.name}" as ${m.roleInProject}.`,
+            type: "PROJECT_ASSIGNMENT",
+            urgency: "HIGH",
+            linkUrl: `/projects/${project.id}`,
+          })
+        )
+    );
+
+    await logActivityEvent({
+      eventType: "PROJECT_MEMBERS_ASSIGNED",
+      actorId: authRes.id,
+      entityType: "PROJECT",
+      entityId: project.id,
+      projectId: project.id,
+      metadata: { count: assignedMembers.length },
+    });
 
     return NextResponse.json({
       success: true,
@@ -131,27 +168,31 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 }
 
-export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-  const authRes = await requireAuth();
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const authRes = await requireRole(["OWNER"], "projects");
   if (authRes instanceof NextResponse) return authRes;
 
   try {
+    const { id: projectId } = await context.params;
     const { searchParams } = new URL(req.url);
-    const membershipId = searchParams.get("membershipId");
-    const employeeId = searchParams.get("employeeId");
-    const reason = searchParams.get("reason") || "Reassigned to another project";
+    const membershipId = searchParams.get("membershipId")?.trim();
+    const employeeId = searchParams.get("employeeId")?.trim();
+    const reason = (searchParams.get("reason") || "Reassigned to another project").trim().slice(0, 300);
 
     if (!membershipId && !employeeId) {
       return NextResponse.json({ success: false, error: "membershipId or employeeId is required" }, { status: 400 });
     }
 
-    const whereClause: any = { projectId: params.id };
+    const whereClause: any = { projectId };
     if (membershipId) whereClause.id = membershipId;
     if (employeeId) whereClause.employeeId = employeeId;
 
     const existing = await prisma.projectMembership.findFirst({
       where: whereClause,
-      include: { employee: { include: { user: true } } },
+      include: { employee: { select: { user: { select: { name: true } } } } },
     });
 
     if (!existing) {
@@ -166,6 +207,15 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
         removedById: authRes.id,
         removalReason: reason,
       },
+    });
+
+    await logActivityEvent({
+      eventType: "PROJECT_MEMBER_REMOVED",
+      actorId: authRes.id,
+      entityType: "PROJECT",
+      entityId: projectId,
+      projectId,
+      metadata: { employeeId: existing.employeeId, reason },
     });
 
     return NextResponse.json({

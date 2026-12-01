@@ -1,35 +1,44 @@
-function isDummyUser(u: any): boolean {
-  if (!u) return false;
-  const name = (u.name || "").toLowerCase().trim();
-  const email = (u.email || "").toLowerCase().trim();
-  return name === "karan verma" || name.includes("karan verma") || email.includes("karan.sales") || email === "karan@esscompany.com";
-}
+import { z } from "zod";
+import { CurrentUserSession, hasSubAdminModule } from "@/lib/auth";
+import { BASE_PATH } from "@/lib/config";
+import {
+  AttendanceService,
+  hasAdminAttendanceAccess,
+  AttendanceServiceError,
+} from "../attendanceService";
+import {
+  getISTDateString,
+  getISTDayRange,
+  getCurrentISTYearMonth,
+  formatTimeIST,
+  isLateArrival,
+} from "../dateUtils";
+import { prisma } from "@/lib/prisma";
 
-function isUserInDepartment(u: any, targetDept: string): boolean {
+function isUserInDepartment(
+  u: { department?: string | null; activeRole?: string | null; designation?: string | null },
+  targetDept: string
+): boolean {
   if (!u || !targetDept) return false;
   const search = targetDept.trim().toLowerCase();
   const dept = (u.department || "").trim().toLowerCase();
   const role = (u.activeRole || "").trim().toLowerCase();
   const desig = (u.designation || "").trim().toLowerCase();
 
-  // Direct substring match on department
   if (dept && (dept.includes(search) || search.includes(dept))) return true;
 
-  // Sales department synonyms
   if (search.includes("sale") || search === "sales") {
     if (dept.includes("sale") || dept.includes("bd") || dept.includes("business dev")) return true;
     if (role.includes("sale") || role === "sales") return true;
     if (desig.includes("sale") || desig.includes("bd") || desig.includes("business dev")) return true;
   }
 
-  // Engineering / Tech synonyms
   if (search.includes("engineer") || search.includes("tech") || search.includes("dev")) {
     if (dept.includes("engineer") || dept.includes("tech") || dept.includes("dev")) return true;
     if (role.includes("dev") || role.includes("engineer")) return true;
     if (desig.includes("developer") || desig.includes("engineer") || desig.includes("software")) return true;
   }
 
-  // Design synonyms
   if (search.includes("design") || search.includes("ui") || search.includes("ux")) {
     if (dept.includes("design") || dept.includes("ui") || dept.includes("ux")) return true;
     if (desig.includes("design") || desig.includes("ui") || desig.includes("ux")) return true;
@@ -38,11 +47,17 @@ function isUserInDepartment(u: any, targetDept: string): boolean {
   return false;
 }
 
-import { z } from "zod";
-import { CurrentUserSession } from "@/lib/auth";
-import { AttendanceService, hasAdminAttendanceAccess, AttendanceServiceError } from "../attendanceService";
-import { getISTDateString, getISTDayRange, getISTMonthRange, formatTimeIST } from "../dateUtils";
-import { prisma } from "@/lib/prisma";
+function canViewSalesPerformance(caller: CurrentUserSession): boolean {
+  if (caller.activeRole === "OWNER" || caller.activeRole === "SALES") return true;
+  if (caller.activeRole === "SUB_ADMIN") {
+    return (
+      hasSubAdminModule(caller, "sales") ||
+      hasSubAdminModule(caller, "leads") ||
+      hasSubAdminModule(caller, "reports")
+    );
+  }
+  return false;
+}
 
 export interface AttendanceToolDefinition {
   name: string;
@@ -52,15 +67,41 @@ export interface AttendanceToolDefinition {
   execute: (args: any, caller: CurrentUserSession) => Promise<any>;
 }
 
+const SAFE_USER_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  department: true,
+  designation: true,
+  activeRole: true,
+  employeeProfile: {
+    select: {
+      id: true,
+      employeeIdCode: true,
+    },
+  },
+} as const;
+
 export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
   get_attendance_summary: {
     name: "get_attendance_summary",
-    description: "Get attendance summary metrics (present, absent, on leave, late arrivals, incomplete checkouts) for a specific date (defaults to today).",
+    description:
+      "Get company-wide attendance summary metrics (present, absent, on leave, late arrivals, incomplete checkouts) for a specific date (defaults to today).",
     parameters: z.object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional().describe("Date in YYYY-MM-DD format (defaults to today)"),
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD")
+        .optional()
+        .describe("Date in YYYY-MM-DD format (defaults to today)"),
     }),
-    requiresAdmin: false,
+    requiresAdmin: true,
     execute: async (args, caller) => {
+      if (!hasAdminAttendanceAccess(caller)) {
+        throw new AttendanceServiceError(
+          "Forbidden: Company-wide attendance summary requires administrator privileges",
+          403
+        );
+      }
       const date = args.date || getISTDateString();
       const summary = await AttendanceService.getAttendanceSummary(date, caller);
       return {
@@ -74,17 +115,24 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
     name: "get_attendance_by_date",
     description: "Get detailed employee attendance records for a specific date or date range.",
     parameters: z.object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional().describe("Target date YYYY-MM-DD"),
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD")
+        .optional()
+        .describe("Target date YYYY-MM-DD"),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional(),
       endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional(),
-      departmentId: z.string().optional().describe("Filter by department (e.g., Engineering, Sales)"),
+      departmentId: z.string().max(100).optional().describe("Filter by department (e.g., Engineering, Sales)"),
       status: z.enum(["PRESENT", "ABSENT", "ON_LEAVE", "LATE", "HALF_DAY", "PENDING"]).optional(),
       limit: z.number().int().min(1).max(50).default(20),
     }),
     requiresAdmin: true,
     execute: async (args, caller) => {
       if (!hasAdminAttendanceAccess(caller)) {
-        throw new AttendanceServiceError("Forbidden: Viewing company-wide attendance by date requires admin permissions", 403);
+        throw new AttendanceServiceError(
+          "Forbidden: Viewing company-wide attendance by date requires admin permissions",
+          403
+        );
       }
       const result = await AttendanceService.listAttendance(
         {
@@ -110,26 +158,51 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
 
   get_employee_attendance: {
     name: "get_employee_attendance",
-    description: "Retrieve attendance history for a specific employee, or caller's own attendance if employeeId is not specified.",
+    description:
+      "Retrieve attendance history for a specific employee, or caller's own attendance if employeeId is not specified.",
     parameters: z.object({
-      employeeId: z.string().optional().describe("Employee code (e.g. EMP-002) or ID. If omitted, uses current user's profile."),
+      employeeId: z
+        .string()
+        .max(100)
+        .optional()
+        .describe("Employee code (e.g. EMP-002) or ID. If omitted, uses current user's profile."),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional(),
       endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional(),
       limit: z.number().int().min(1).max(50).default(20),
     }),
     requiresAdmin: false,
     execute: async (args, caller) => {
-      let targetId = args.employeeId;
-      if (!targetId || targetId === "me" || targetId === "my") {
+      let targetId: string | undefined = args.employeeId?.trim();
+      const lower = (targetId || "").toLowerCase();
+
+      if (!targetId || lower === "me" || lower === "my" || lower === "myself") {
         if (!caller.employeeId) {
           throw new AttendanceServiceError("No employee profile linked to current user", 400);
         }
         targetId = caller.employeeId;
       }
 
-      // Check RBAC
-      if (!hasAdminAttendanceAccess(caller) && targetId !== caller.employeeId) {
-        throw new AttendanceServiceError("Forbidden: You can only view your own attendance history", 403);
+      if (!hasAdminAttendanceAccess(caller)) {
+        if (!caller.employeeId) {
+          throw new AttendanceServiceError("Forbidden: No employee profile linked to your account", 403);
+        }
+        if (targetId !== caller.employeeId) {
+          const ownProfile = await prisma.employee.findUnique({
+            where: { id: caller.employeeId },
+            select: { id: true, employeeIdCode: true },
+          });
+          const matchesOwnCode =
+            ownProfile?.employeeIdCode &&
+            ownProfile.employeeIdCode.toLowerCase() === targetId.toLowerCase();
+
+          if (!matchesOwnCode) {
+            throw new AttendanceServiceError(
+              "Forbidden: You can only view your own attendance history",
+              403
+            );
+          }
+          targetId = caller.employeeId;
+        }
       }
 
       const result = await AttendanceService.getEmployeeHistory(
@@ -154,20 +227,24 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
 
   get_monthly_attendance_summary: {
     name: "get_monthly_attendance_summary",
-    description: "Get monthly attendance aggregated report including total hours, late arrivals, and department metrics.",
+    description:
+      "Get monthly attendance aggregated report including total hours, late arrivals, and department metrics.",
     parameters: z.object({
       month: z.number().int().min(1).max(12).optional().describe("Month number (1-12)"),
-      year: z.number().int().min(2020).max(2030).optional().describe("Year (e.g. 2026)"),
-      departmentId: z.string().optional().describe("Filter by department name"),
+      year: z.number().int().min(2020).max(2035).optional().describe("Year (e.g. 2026)"),
+      departmentId: z.string().max(100).optional().describe("Filter by department name"),
     }),
     requiresAdmin: true,
     execute: async (args, caller) => {
       if (!hasAdminAttendanceAccess(caller)) {
-        throw new AttendanceServiceError("Forbidden: Generating monthly company summaries requires admin privileges", 403);
+        throw new AttendanceServiceError(
+          "Forbidden: Generating monthly company summaries requires admin privileges",
+          403
+        );
       }
-      const now = new Date();
-      const month = args.month || (now.getMonth() + 1);
-      const year = args.year || now.getFullYear();
+      const istNow = getCurrentISTYearMonth();
+      const month = args.month || istNow.month;
+      const year = args.year || istNow.year;
       const report = await AttendanceService.getMonthlyReport(
         {
           month,
@@ -186,23 +263,27 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
 
   get_department_attendance_summary: {
     name: "get_department_attendance_summary",
-    description: "Get attendance statistics, today's punch status, and active roster broken down by department.",
+    description:
+      "Get attendance statistics, today's punch status, and active roster broken down by department.",
     parameters: z.object({
-      departmentId: z.string().optional().describe("Specific department name to query (or all departments if omitted)"),
+      departmentId: z
+        .string()
+        .max(100)
+        .optional()
+        .describe("Specific department name to query (or all departments if omitted)"),
       month: z.number().int().min(1).max(12).optional(),
-      year: z.number().int().min(2020).max(2030).optional(),
+      year: z.number().int().min(2020).max(2035).optional(),
     }),
     requiresAdmin: true,
     execute: async (args, caller) => {
       if (!hasAdminAttendanceAccess(caller)) {
         throw new AttendanceServiceError("Forbidden: Department summaries require admin access", 403);
       }
-      const now = new Date();
-      const month = args.month || (now.getMonth() + 1);
-      const year = args.year || now.getFullYear();
-      const targetDept = args.departmentId;
+      const istNow = getCurrentISTYearMonth();
+      const month = args.month || istNow.month;
+      const year = args.year || istNow.year;
+      const targetDept = args.departmentId?.trim();
 
-      // 1. Fetch monthly report for all departments (avoids exact string match failures)
       const report = await AttendanceService.getMonthlyReport(
         {
           month,
@@ -212,50 +293,56 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
         caller
       );
 
-      // 2. Fetch all active users in the system (recognizes users even if employee row is lowercase or missing)
-      let deptEmployees: any[] = [];
-      let todayRecords: any[] = [];
-      let recentRecords: any[] = [];
+      let deptEmployees: Array<{
+        id: string;
+        code: string;
+        name: string;
+        email: string;
+        department: string;
+        designation: string;
+        todayStatus: string;
+        todayPunchIn: string | null;
+        todayPunchOut: string | null;
+      }> = [];
+      let recentRecords: Array<{
+        date: Date;
+        status: string;
+        punchIn: Date | null;
+        punchOut: Date | null;
+        employee: { user: { name: string } };
+      }> = [];
       let todayPresentCount = 0;
 
       if (targetDept) {
         const allUsers = await prisma.user.findMany({
-          where: { isActive: true },
-          include: { employeeProfile: true },
+          where: { isActive: true, activeRole: { not: "CLIENT" } },
+          select: SAFE_USER_SELECT,
           orderBy: { name: "asc" },
         });
 
-        // Automatically deactivate dummy Karan Verma in database
-        try {
-          await prisma.user.updateMany({
-            where: {
-              OR: [
-                { email: "karan.sales@esscompany.com" },
-                { email: "karan@esscompany.com" },
-                { name: "Karan Verma" },
-              ],
-              isActive: true,
-            },
-            data: { isActive: false },
-          });
-        } catch {}
-
-        const matchedUsers = allUsers
-          .filter((u: any) => !isDummyUser(u))
-          .filter((u: any) => isUserInDepartment(u, targetDept));
+        const matchedUsers = allUsers.filter((u) => isUserInDepartment(u, targetDept));
         const empProfileIds = matchedUsers
-          .map((u: any) => u.employeeProfile?.id)
-          .filter(Boolean) as string[];
+          .map((u) => u.employeeProfile?.id)
+          .filter((id): id is string => Boolean(id));
 
         const todayDate = getISTDateString();
         const { startOfDay, endOfDay } = getISTDayRange(todayDate);
 
-        let todayMap = new Map<string, any>();
+        const todayMap = new Map<
+          string,
+          { employeeId: string; status: string; punchIn: Date | null; punchOut: Date | null }
+        >();
         if (empProfileIds.length > 0) {
-          todayRecords = await prisma.attendance.findMany({
+          const todayRecords = await prisma.attendance.findMany({
             where: {
               employeeId: { in: empProfileIds },
               date: { gte: startOfDay, lte: endOfDay },
+            },
+            select: {
+              employeeId: true,
+              status: true,
+              punchIn: true,
+              punchOut: true,
             },
           });
 
@@ -270,15 +357,21 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
             where: { employeeId: { in: empProfileIds } },
             orderBy: { date: "desc" },
             take: 5,
-            include: {
+            select: {
+              date: true,
+              status: true,
+              punchIn: true,
+              punchOut: true,
               employee: {
-                include: { user: { select: { name: true } } },
+                select: {
+                  user: { select: { name: true } },
+                },
               },
             },
           });
         }
 
-        deptEmployees = matchedUsers.map((u: any) => {
+        deptEmployees = matchedUsers.map((u) => {
           const empId = u.employeeProfile?.id;
           const tr = empId ? todayMap.get(empId) : null;
           return {
@@ -295,9 +388,8 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
         });
       }
 
-      // Filter department breakdown flexibly
       const matchedDepts = targetDept
-        ? report.departmentBreakdown.filter((d: any) =>
+        ? report.departmentBreakdown.filter((d) =>
             isUserInDepartment({ department: d.department }, targetDept)
           )
         : report.departmentBreakdown;
@@ -311,9 +403,9 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
         todayTotalCount: deptEmployees.length,
         employees: deptEmployees,
         departments: matchedDepts.length > 0 ? matchedDepts : report.departmentBreakdown,
-        recentRecords: recentRecords.map((r: any) => ({
+        recentRecords: recentRecords.map((r) => ({
           name: r.employee?.user?.name || "Employee",
-          date: r.date.toISOString().slice(0, 10),
+          date: getISTDateString(r.date),
           status: r.status,
           punchIn: r.punchIn ? formatTimeIST(r.punchIn) : "--:--",
           punchOut: r.punchOut ? formatTimeIST(r.punchOut) : "--:--",
@@ -321,37 +413,79 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
       };
     },
   },
+
   get_late_arrivals_summary: {
     name: "get_late_arrivals_summary",
-    description: "List employees who arrived late (punched in after 09:30 AM IST) for a specific date or date range.",
+    description:
+      "List employees who arrived late (punched in after 09:30 AM IST) for a specific date.",
     parameters: z.object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional().describe("Target date (defaults to today)"),
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD")
+        .optional()
+        .describe("Target date (defaults to today)"),
       limit: z.number().int().min(1).max(50).default(20),
     }),
     requiresAdmin: true,
     execute: async (args, caller) => {
       if (!hasAdminAttendanceAccess(caller)) {
-        throw new AttendanceServiceError("Forbidden: Late arrivals report requires admin permissions", 403);
+        throw new AttendanceServiceError(
+          "Forbidden: Late arrivals report requires admin permissions",
+          403
+        );
       }
       const targetDate = args.date || getISTDateString();
-      const result = await AttendanceService.listAttendance(
-        {
-          date: targetDate,
-          page: 1,
-          limit: args.limit || 50,
-          sortBy: "punchIn",
-          sortOrder: "asc",
-        },
-        caller
-      );
+      const { startOfDay, endOfDay } = getISTDayRange(targetDate);
+      const limit = args.limit || 20;
 
-      const lateRecords = result.data.filter((r) => r.isLate);
+      // Fetch day's checked-in records ordered latest first or all then filter accurately by IST cutoff
+      const records = await prisma.attendance.findMany({
+        where: {
+          date: { gte: startOfDay, lte: endOfDay },
+        },
+        orderBy: { punchIn: "desc" },
+        select: {
+          id: true,
+          employeeId: true,
+          date: true,
+          punchIn: true,
+          punchOut: true,
+          status: true,
+          totalMinutes: true,
+          employee: {
+            select: {
+              employeeIdCode: true,
+              user: {
+                select: { name: true, department: true, designation: true },
+              },
+            },
+          },
+        },
+      });
+
+      const allLate = records
+        .filter((r) => r.punchIn && isLateArrival(r.punchIn))
+        .reverse();
+
+      const sliced = allLate.slice(0, limit).map((r) => ({
+        attendanceId: r.id,
+        employeeId: r.employeeId,
+        employeeCode: r.employee.employeeIdCode,
+        employeeName: r.employee.user.name,
+        department: r.employee.user.department || "General",
+        date: getISTDateString(r.date),
+        punchIn: formatTimeIST(r.punchIn),
+        punchOut: formatTimeIST(r.punchOut),
+        status: r.status,
+        totalMinutes: r.totalMinutes,
+        isLate: true,
+      }));
 
       return {
         type: "late_arrivals",
         date: targetDate,
-        totalLate: lateRecords.length,
-        records: lateRecords,
+        totalLate: allLate.length,
+        records: sliced,
       };
     },
   },
@@ -360,12 +494,19 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
     name: "get_incomplete_checkout_summary",
     description: "Identify employees who checked in but have not checked out yet.",
     parameters: z.object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional().describe("Target date (defaults to today)"),
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD")
+        .optional()
+        .describe("Target date (defaults to today)"),
     }),
     requiresAdmin: true,
     execute: async (args, caller) => {
       if (!hasAdminAttendanceAccess(caller)) {
-        throw new AttendanceServiceError("Forbidden: Incomplete checkouts report requires admin permissions", 403);
+        throw new AttendanceServiceError(
+          "Forbidden: Incomplete checkouts report requires admin permissions",
+          403
+        );
       }
       const targetDate = args.date || getISTDateString();
       const { startOfDay, endOfDay } = getISTDayRange(targetDate);
@@ -375,9 +516,13 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
           date: { gte: startOfDay, lte: endOfDay },
           punchOut: null,
         },
-        include: {
+        select: {
+          id: true,
+          employeeId: true,
+          punchIn: true,
           employee: {
-            include: {
+            select: {
+              employeeIdCode: true,
               user: {
                 select: { name: true, email: true, department: true, designation: true },
               },
@@ -405,22 +550,37 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
       };
     },
   },
+
   generate_attendance_report: {
     name: "generate_attendance_report",
-    description: "Generate an authorized vector PDF attendance report for a specified period or department.",
+    description:
+      "Generate an authorized vector PDF attendance report for a specified period or department.",
     parameters: z.object({
-      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional().describe("Start date YYYY-MM-DD"),
-      endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD").optional().describe("End date YYYY-MM-DD"),
-      departmentId: z.string().optional().describe("Department filter (e.g. Engineering, Sales)"),
-      employeeId: z.string().optional().describe("Employee code or ID"),
+      startDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD")
+        .optional()
+        .describe("Start date YYYY-MM-DD"),
+      endDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Format: YYYY-MM-DD")
+        .optional()
+        .describe("End date YYYY-MM-DD"),
+      departmentId: z.string().max(100).optional().describe("Department filter (e.g. Engineering, Sales)"),
+      employeeId: z.string().max(100).optional().describe("Employee code or ID"),
     }),
     requiresAdmin: false,
     execute: async (args, caller) => {
       const today = getISTDateString();
-      const startDate = args.startDate || (today.slice(0, 7) + "-01");
+      const startDate = args.startDate || today.slice(0, 7) + "-01";
       const endDate = args.endDate || today;
-      const dept = args.departmentId;
-      const empId = !hasAdminAttendanceAccess(caller) ? caller.employeeId : args.employeeId;
+      const isAdmin = hasAdminAttendanceAccess(caller);
+      const dept = isAdmin ? args.departmentId : undefined;
+      const empId = isAdmin ? args.employeeId : caller.employeeId;
+
+      if (!isAdmin && !empId) {
+        throw new AttendanceServiceError("No employee profile linked to your account", 400);
+      }
 
       const params = new URLSearchParams();
       if (startDate) params.set("startDate", startDate);
@@ -428,52 +588,74 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
       if (dept) params.set("departmentId", dept);
       if (empId) params.set("employeeId", empId);
 
-      const downloadUrl = "/crmtesting/api/attendance/reports/pdf?" + params.toString();
+      const downloadUrl = `${BASE_PATH}/api/attendance/reports/pdf?${params.toString()}`;
 
       return {
         type: "pdf_report",
-        title: dept ? (dept + " Department Attendance Report") : "Workforce Attendance and Hours Report",
+        title: dept
+          ? `${dept} Department Attendance Report`
+          : isAdmin
+          ? "Workforce Attendance and Hours Report"
+          : "Personal Attendance and Hours Report",
         startDate,
         endDate,
-        department: dept || "Entire Company",
+        department: dept || (isAdmin ? "Entire Company" : "Personal"),
         downloadUrl,
       };
     },
   },
+
   get_sales_performance: {
     name: "get_sales_performance",
-    description: "Get sales team performance, top salesperson, won deals, pipeline value, and leads.",
+    description:
+      "Get sales team performance, top salesperson, won deals, pipeline value, and leads.",
     parameters: z.object({}),
     requiresAdmin: false,
-    execute: async (args, caller) => {
-      const leads = await prisma.lead.findMany({
-        include: {
-          assignedSalesperson: {
-            select: { id: true, name: true, department: true, designation: true },
+    execute: async (_args, caller) => {
+      if (!canViewSalesPerformance(caller)) {
+        throw new AttendanceServiceError(
+          "Forbidden: Sales performance analytics require Owner, Sales, or authorized Sub-Admin permissions",
+          403
+        );
+      }
+
+      const [leads, salesUsers] = await Promise.all([
+        prisma.lead.findMany({
+          select: {
+            assignedSalespersonId: true,
+            status: true,
+            expectedValue: true,
+            estimatedBudget: true,
+            assignedSalesperson: {
+              select: { id: true, name: true, department: true, designation: true },
+            },
           },
-        },
-      });
+        }),
+        prisma.user.findMany({
+          where: {
+            isActive: true,
+            OR: [
+              { department: { contains: "Sales" } },
+              { designation: { contains: "Sales" } },
+              { activeRole: "SALES" },
+            ],
+          },
+          select: { id: true, name: true, department: true, designation: true },
+        }),
+      ]);
 
-      const salesUsers = await prisma.user.findMany({
-        where: {
-          OR: [
-            { department: { contains: "Sales" } },
-            { designation: { contains: "Sales" } },
-            { activeRole: "SALE" },
-          ],
-        },
-        select: { id: true, name: true, department: true, designation: true },
-      });
-
-      const performanceMap = new Map<string, {
-        name: string;
-        designation: string;
-        totalLeads: number;
-        wonLeads: number;
-        wonValue: number;
-        pipelineValue: number;
-        leadStatuses: Record<string, number>;
-      }>();
+      const performanceMap = new Map<
+        string,
+        {
+          name: string;
+          designation: string;
+          totalLeads: number;
+          wonLeads: number;
+          wonValue: number;
+          pipelineValue: number;
+          leadStatuses: Record<string, number>;
+        }
+      >();
 
       for (const u of salesUsers) {
         performanceMap.set(u.id, {
@@ -536,14 +718,7 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
         return b.totalLeads - a.totalLeads;
       });
 
-      const topPerson = performers[0] || {
-        name: "Riya Soni",
-        designation: "BDE",
-        wonValue: 0,
-        pipelineValue: 0,
-        wonLeads: 0,
-        totalLeads: 0,
-      };
+      const topPerson = performers[0] || null;
 
       return {
         type: "sales_performance",
@@ -555,31 +730,39 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
       };
     },
   },
+
   get_department_employees: {
     name: "get_department_employees",
-    description: "Get employee count, headcount, and active staff directory by department or entire company.",
+    description:
+      "Get employee count, headcount, and active staff directory by department or entire company.",
     parameters: z.object({
-      department: z.string().optional().describe("Department name (e.g. Sales, Engineering, Design)"),
+      department: z.string().max(100).optional().describe("Department name (e.g. Sales, Engineering, Design)"),
     }),
-    requiresAdmin: false,
+    requiresAdmin: true,
     execute: async (args, caller) => {
+      if (!hasAdminAttendanceAccess(caller)) {
+        throw new AttendanceServiceError(
+          "Forbidden: Staff directory queries require administrator permissions",
+          403
+        );
+      }
+
       const allUsers = await prisma.user.findMany({
-        where: { isActive: true },
-        include: { employeeProfile: true },
+        where: { isActive: true, activeRole: { not: "CLIENT" } },
+        select: SAFE_USER_SELECT,
         orderBy: { name: "asc" },
       });
 
       const filterDept = args.department ? args.department.trim() : null;
-      const matchedUsers = (filterDept
-        ? allUsers.filter((u: any) => isUserInDepartment(u, filterDept))
-        : allUsers
-      ).filter((u: any) => !isDummyUser(u));
+      const matchedUsers = filterDept
+        ? allUsers.filter((u) => isUserInDepartment(u, filterDept))
+        : allUsers;
 
       return {
         type: "department_employees",
         department: filterDept || "All Departments",
         totalEmployees: matchedUsers.length,
-        employees: matchedUsers.map((u: any) => ({
+        employees: matchedUsers.map((u) => ({
           id: u.employeeProfile?.id || u.id,
           code: u.employeeProfile?.employeeIdCode || "STAFF",
           name: u.name,
@@ -590,59 +773,91 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
       };
     },
   },
+
   get_employee_profile: {
     name: "get_employee_profile",
-    description: "Look up an employee or team member profile by name, email, or employee code (e.g. who is Dev Patel, who is Aviral Shukla).",
+    description:
+      "Look up an employee profile by name, email, or employee code (non-admins can only view their own profile).",
     parameters: z.object({
-      name: z.string().optional().describe("Employee name or query string"),
-      employeeId: z.string().optional().describe("Employee code or ID"),
+      name: z.string().max(100).optional().describe("Employee name or query string"),
+      employeeId: z.string().max(100).optional().describe("Employee code or ID"),
     }),
     requiresAdmin: false,
     execute: async (args, caller) => {
       const searchStr = (args.name || args.employeeId || "").trim().toLowerCase();
+      const isAdmin = hasAdminAttendanceAccess(caller);
 
-      // Check if querying self
-      const isSelf =
+      const isSelfQuery =
+        !searchStr ||
         searchStr === "me" ||
         searchStr === "my" ||
         searchStr === "myself" ||
-        (caller.name && searchStr.includes(caller.name.toLowerCase())) ||
-        (caller.email && searchStr.includes(caller.email.toLowerCase()));
+        (caller.name && searchStr === caller.name.toLowerCase()) ||
+        (caller.email && searchStr === caller.email.toLowerCase());
 
-      const allUsers = await prisma.user.findMany({
-        include: {
-          employeeProfile: true,
-        },
-      });
+      let matchedUser: {
+        id: string;
+        name: string;
+        email: string;
+        department: string | null;
+        designation: string | null;
+        activeRole: string;
+        employeeProfile: { id: string; employeeIdCode: string } | null;
+      } | null = null;
 
-      let matchedUser = null;
+      if (!isAdmin) {
+        // Non-admins can ONLY inspect their own profile
+        const selfUser = await prisma.user.findUnique({
+          where: { id: caller.id },
+          select: SAFE_USER_SELECT,
+        });
 
-      if (isSelf) {
-        matchedUser = allUsers.find((u: any) => u.id === caller.id || u.email === caller.email);
-      }
+        const matchesSelf =
+          isSelfQuery ||
+          (selfUser &&
+            (selfUser.name.toLowerCase().includes(searchStr) ||
+              selfUser.email.toLowerCase() === searchStr ||
+              selfUser.employeeProfile?.employeeIdCode.toLowerCase() === searchStr));
 
-      if (!matchedUser && searchStr) {
-        // Try exact/partial match on user name or email or employee code
-        matchedUser = allUsers.find((u: any) => {
-          const userName = (u.name || "").toLowerCase();
-          const userEmail = (u.email || "").toLowerCase();
-          const empCode = (u.employeeProfile?.employeeIdCode || "").toLowerCase();
-          return (
-            userName.includes(searchStr) ||
-            searchStr.includes(userName) ||
-            userEmail.includes(searchStr) ||
-            (empCode && (empCode.includes(searchStr) || searchStr.includes(empCode)))
+        if (!matchesSelf) {
+          throw new AttendanceServiceError(
+            "Forbidden: You can only view your own employee profile.",
+            403
           );
+        }
+        matchedUser = selfUser;
+      } else if (isSelfQuery) {
+        matchedUser = await prisma.user.findUnique({
+          where: { id: caller.id },
+          select: SAFE_USER_SELECT,
         });
-      }
+      } else {
+        const allUsers = await prisma.user.findMany({
+          where: { activeRole: { not: "CLIENT" } },
+          select: SAFE_USER_SELECT,
+        });
 
-      // If still not found, check partial name token matches (e.g. "aviral" in "Aviral Shukla")
-      if (!matchedUser && searchStr) {
-        const tokens: string[] = searchStr.split(/\s+/).filter((t: string) => t.length > 2);
-        matchedUser = allUsers.find((u: any) => {
-          const userName = (u.name || "").toLowerCase();
-          return tokens.some((t: string) => userName.includes(t));
-        });
+        matchedUser =
+          allUsers.find((u) => {
+            const userName = (u.name || "").toLowerCase();
+            const userEmail = (u.email || "").toLowerCase();
+            const empCode = (u.employeeProfile?.employeeIdCode || "").toLowerCase();
+            return (
+              userName.includes(searchStr) ||
+              searchStr.includes(userName) ||
+              userEmail.includes(searchStr) ||
+              (empCode !== "" && (empCode.includes(searchStr) || searchStr.includes(empCode)))
+            );
+          }) || null;
+
+        if (!matchedUser && searchStr) {
+          const tokens = searchStr.split(/\s+/).filter((t: string) => t.length > 2);
+          matchedUser =
+            allUsers.find((u) => {
+              const userName = (u.name || "").toLowerCase();
+              return tokens.some((t: string) => userName.includes(t));
+            }) || null;
+        }
       }
 
       if (!matchedUser) {
@@ -654,8 +869,7 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
         };
       }
 
-      // Found user! Check today's attendance if they have employee profile
-      let todayRecord = null;
+      let todayRecord: { status: string; punchIn: Date | null; punchOut: Date | null } | null = null;
       if (matchedUser.employeeProfile?.id) {
         const todayDate = getISTDateString();
         const { startOfDay, endOfDay } = getISTDayRange(todayDate);
@@ -664,6 +878,7 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
             employeeId: matchedUser.employeeProfile.id,
             date: { gte: startOfDay, lte: endOfDay },
           },
+          select: { status: true, punchIn: true, punchOut: true },
           orderBy: { date: "desc" },
         });
       }

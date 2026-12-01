@@ -1,43 +1,116 @@
 import { NextResponse } from "next/server";
-import fs from "fs";
+import { requireAuth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import fs from "fs/promises";
 import path from "path";
 
-const MIME_TYPES: { [ext: string]: string } = {
+const SAFE_MIME_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
   ".pdf": "application/pdf",
 };
 
+// Matches kyc-<ownerUserId>-<suffix>.<ext>
+const KYC_FILENAME_REGEX = /^kyc-([0-9a-fA-F-]{36})-[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|pdf)$/;
+
 export async function GET(
   req: Request,
-  { params }: { params: { path: string[] } }
+  context: { params: Promise<{ path: string[] }> }
 ) {
+  const authRes = await requireAuth();
+  if (authRes instanceof NextResponse) return authRes;
+
   try {
-    const rawSegments = params.path || [];
-    if (rawSegments.length === 0) {
+    const { path: rawSegments = [] } = await context.params;
+    if (rawSegments.length === 0 || rawSegments.length > 3) {
       return new NextResponse("Not Found", { status: 404 });
     }
 
-    const sanitizedSegments = rawSegments.map((s) => path.basename(s));
+    // Strictly reject traversal segments, separators, hidden files, or null bytes
+    for (const seg of rawSegments) {
+      if (
+        !seg ||
+        seg === "." ||
+        seg === ".." ||
+        seg.includes("..") ||
+        seg.includes("/") ||
+        seg.includes("\\") ||
+        seg.includes("\0") ||
+        seg.startsWith(".")
+      ) {
+        return new NextResponse("Forbidden", { status: 403 });
+      }
+    }
 
-    // Candidate base directories
+    const folder = rawSegments[0];
+    const filename = rawSegments[rawSegments.length - 1];
+    const ext = path.extname(filename).toLowerCase();
+
+    // Reject disallowed extensions including .svg / .html
+    const contentType = SAFE_MIME_TYPES[ext];
+    if (!contentType) {
+      return new NextResponse("Unsupported Media Type", { status: 415 });
+    }
+
+    // Strict Authorization: KYC documents may ONLY be accessed by OWNER or the document's owner
+    if (folder === "kyc") {
+      if (authRes.activeRole !== "OWNER") {
+        const match = KYC_FILENAME_REGEX.exec(filename);
+        let isOwnerOfFile = Boolean(match && match[1] === authRes.id);
+
+        if (!isOwnerOfFile && authRes.employeeId) {
+          // Also check DB record in case of legacy filename format
+          const ownKyc = await prisma.employeeKyc.findUnique({
+            where: { employeeId: authRes.employeeId },
+            select: {
+              aadharFrontUrl: true,
+              aadharBackUrl: true,
+              panCardUrl: true,
+              passportPhotoUrl: true,
+              selfieUrl: true,
+              bankProofUrl: true,
+            },
+          });
+          if (ownKyc) {
+            const ownUrls = Object.values(ownKyc).filter((v): v is string => typeof v === "string");
+            isOwnerOfFile = ownUrls.some((u) => u.endsWith(`/${filename}`));
+          }
+        }
+
+        if (!isOwnerOfFile) {
+          return new NextResponse("Forbidden", { status: 403 });
+        }
+      }
+    } else if (authRes.activeRole !== "OWNER") {
+      return new NextResponse("Forbidden", { status: 403 });
+    }
+
     const searchBases = [
       path.resolve(process.cwd(), "prisma", "data", "uploads"),
-      path.resolve(process.cwd(), "public", "uploads"),
-      path.resolve("/tmp", "uploads"),
+      path.resolve("/tmp", "ess-private-uploads"),
     ];
 
     let foundFilePath: string | null = null;
 
     for (const base of searchBases) {
-      const candidatePath = path.resolve(base, ...sanitizedSegments);
-      if (candidatePath.startsWith(base) && fs.existsSync(candidatePath)) {
-        foundFilePath = candidatePath;
-        break;
+      const candidate = path.resolve(base, ...rawSegments);
+      // Enforce strict trailing path separator boundary against sibling-directory prefix bypass
+      if (!candidate.startsWith(base + path.sep)) continue;
+
+      try {
+        const realBase = await fs.realpath(base);
+        const realCandidate = await fs.realpath(candidate);
+        if (!realCandidate.startsWith(realBase + path.sep)) continue;
+
+        const stat = await fs.stat(realCandidate);
+        if (stat.isFile()) {
+          foundFilePath = realCandidate;
+          break;
+        }
+      } catch {
+        // File doesn't exist in this search base
       }
     }
 
@@ -45,15 +118,20 @@ export async function GET(
       return new NextResponse("File Not Found", { status: 404 });
     }
 
-    const fileBuffer = fs.readFileSync(foundFilePath);
-    const ext = path.extname(foundFilePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || "application/octet-stream";
+    const fileBuffer = await fs.readFile(foundFilePath);
+    const { searchParams } = new URL(req.url);
+    const forceDownload = searchParams.get("download") === "1";
 
-    return new NextResponse(fileBuffer, {
+    return new NextResponse(new Uint8Array(fileBuffer), {
       status: 200,
       headers: {
         "Content-Type": contentType,
-        "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+        "Cache-Control": "private, no-store, max-age=0",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": forceDownload
+          ? `attachment; filename="${path.basename(filename)}"`
+          : `inline; filename="${path.basename(filename)}"`,
       },
     });
   } catch (error) {

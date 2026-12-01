@@ -4,10 +4,11 @@ import React, { useState, useEffect } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useToast } from "@/components/ui/Toast";
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { apiUrl } from "@/lib/config";
 import {
   Settings,
   Save,
-  Sparkles,
   Sliders,
   KeyRound,
   Mail,
@@ -41,7 +42,7 @@ function Field({
 }) {
   return (
     <div>
-      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5 tracking-wide uppercase">
+      <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-400 mb-1.5 tracking-wide uppercase">
         {label}
       </label>
       <div className="relative">
@@ -51,7 +52,7 @@ function Field({
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           disabled={disabled}
-          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500 transition-all font-medium placeholder:text-slate-400 dark:placeholder:text-slate-600 disabled:opacity-50 disabled:cursor-not-allowed pr-10"
+          className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-4 py-3 text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-all font-medium placeholder:text-zinc-400 dark:placeholder:text-zinc-600 disabled:opacity-50 disabled:cursor-not-allowed pr-10"
         />
         {rightElement && (
           <div className="absolute right-3 top-1/2 -translate-y-1/2">{rightElement}</div>
@@ -85,8 +86,8 @@ function PasswordField({
         <button
           type="button"
           onClick={() => setShow((s) => !s)}
-          className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors"
-          tabIndex={-1}
+          aria-label={show ? `Hide ${label}` : `Show ${label}`}
+          className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 transition-colors"
         >
           {show ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
         </button>
@@ -121,8 +122,14 @@ export default function SettingsPage() {
   const { showToast } = useToast();
   const { data: session } = useSession();
 
-  // Company settings
+  // Company settings (real DB persistence via /api/settings)
   const [companyName, setCompanyName] = useState("ESS Company");
+  const [workStartTime, setWorkStartTime] = useState("10:00");
+  const [workEndTime, setWorkEndTime] = useState("19:00");
+  const [graceMinutes, setGraceMinutes] = useState("15");
+  const [defaultCurrency, setDefaultCurrency] = useState("INR");
+  const [companyLoading, setCompanyLoading] = useState(false);
+  const [companySaving, setCompanySaving] = useState(false);
   const [companySaved, setCompanySaved] = useState(false);
 
   const playbooks = [
@@ -133,46 +140,91 @@ export default function SettingsPage() {
   ];
 
   const [lunchLoading, setLunchLoading] = useState(false);
+  const [pendingMassAction, setPendingMassAction] = useState<"START_LUNCH" | "RESUME_WORK" | null>(null);
 
-  const forceMassLunchBreak = async (e: React.MouseEvent | React.FormEvent) => {
-    if (e && e.preventDefault) e.preventDefault();
-    setLunchLoading(true);
+  useEffect(() => {
+    let active = true;
+    const loadSettings = async () => {
+      try {
+        setCompanyLoading(true);
+        const res = await fetch(apiUrl("/api/settings"));
+        const json = await res.json();
+        if (active && json.success && json.data) {
+          if (json.data.companyName) setCompanyName(json.data.companyName);
+          if (json.data.workStartTime) setWorkStartTime(json.data.workStartTime);
+          if (json.data.workEndTime) setWorkEndTime(json.data.workEndTime);
+          if (json.data.graceMinutes) setGraceMinutes(json.data.graceMinutes);
+          if (json.data.defaultCurrency) setDefaultCurrency(json.data.defaultCurrency);
+        }
+      } catch {
+        // Non-fatal; defaults remain
+      } finally {
+        if (active) setCompanyLoading(false);
+      }
+    };
+    loadSettings();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveCompanySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (companySaving) return;
     try {
-      const res = await fetch("/crmtesting/api/attendance/mass-break", { 
-        method: "POST", 
-        headers: { "Content-Type": "application/json" }, 
-        body: JSON.stringify({ action: "START_LUNCH" }) 
+      setCompanySaving(true);
+      const res = await fetch(apiUrl("/api/settings"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          settings: {
+            companyName: companyName.trim() || "ESS Company",
+            workStartTime,
+            workEndTime,
+            graceMinutes: String(Math.max(0, Math.min(120, Number(graceMinutes) || 15))),
+            defaultCurrency: defaultCurrency.trim() || "INR",
+          },
+        }),
       });
-      const data = await res.json();
-      if (data.success) {
-        showToast(`✓ Successfully forced ${data.count || '0'} active employees onto Lunch Break!`, "success");
+      const json = await res.json();
+      if (json.success) {
+        setCompanySaved(true);
+        showToast("✓ Company settings persisted to database", "success");
+        setTimeout(() => setCompanySaved(false), 2500);
       } else {
-        showToast("Failed to trigger mass break: " + data.error, "error");
+        showToast(json.error || "Failed to save company settings", "error");
       }
     } catch {
-      showToast("Failed to trigger mass break", "error");
+      showToast("Network error saving company settings", "error");
     } finally {
-      setLunchLoading(false);
+      setCompanySaving(false);
     }
   };
 
-  const forceMassResumeWork = async (e: React.MouseEvent | React.FormEvent) => {
-    if (e && e.preventDefault) e.preventDefault();
+  const executeMassAction = async () => {
+    if (!pendingMassAction) return;
+    const action = pendingMassAction;
+    setPendingMassAction(null);
     setLunchLoading(true);
     try {
-      const res = await fetch("/crmtesting/api/attendance/mass-break", { 
-        method: "POST", 
-        headers: { "Content-Type": "application/json" }, 
-        body: JSON.stringify({ action: "RESUME_WORK" }) 
+      const res = await fetch(apiUrl("/api/attendance/mass-break"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
       });
       const data = await res.json();
       if (data.success) {
-        showToast(`✓ Successfully forced ${data.count || '0'} active employees back to Work!`, "success");
+        showToast(
+          action === "START_LUNCH"
+            ? `✓ Placed ${data.count || 0} active employees onto Lunch Break`
+            : `✓ Resumed work for ${data.count || 0} employees on break`,
+          "success"
+        );
       } else {
-        showToast("Failed to trigger mass resume: " + data.error, "error");
+        showToast(data.error || "Mass action failed", "error");
       }
     } catch {
-      showToast("Failed to trigger mass resume", "error");
+      showToast("Failed to trigger mass workforce action", "error");
     } finally {
       setLunchLoading(false);
     }
@@ -192,7 +244,7 @@ export default function SettingsPage() {
     setEmailLoading(true);
 
     try {
-      const res = await fetch("/crmtesting/api/auth/update-credentials", {
+      const res = await fetch(apiUrl("/api/auth/update-credentials"), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -208,7 +260,7 @@ export default function SettingsPage() {
         showToast("✅ Email updated! Please log in again.", "success");
         setEmailForm({ currentPassword: "", newEmail: "" });
         // Sign out so user re-authenticates with new email
-        setTimeout(() => signOut({ callbackUrl: "/crmtesting/login" }), 2500);
+        setTimeout(() => signOut({ callbackUrl: apiUrl("/login") }), 2500);
       } else {
         setEmailStatus({ type: "error", msg: data.error || "Failed to update email." });
       }
@@ -232,6 +284,14 @@ export default function SettingsPage() {
     e.preventDefault();
     setPwStatus(null);
 
+    if (pwForm.newPassword.length < 10 || !/[A-Z]/.test(pwForm.newPassword) || !/[a-z]/.test(pwForm.newPassword) || !/\d/.test(pwForm.newPassword)) {
+      setPwStatus({
+        type: "error",
+        msg: "New password must be at least 10 characters and include uppercase, lowercase, and a number.",
+      });
+      return;
+    }
+
     if (pwForm.newPassword !== pwForm.confirmPassword) {
       setPwStatus({ type: "error", msg: "New passwords do not match." });
       return;
@@ -240,7 +300,7 @@ export default function SettingsPage() {
     setPwLoading(true);
 
     try {
-      const res = await fetch("/crmtesting/api/auth/update-credentials", {
+      const res = await fetch(apiUrl("/api/auth/update-credentials"), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -254,8 +314,9 @@ export default function SettingsPage() {
 
       if (data.success) {
         setPwStatus({ type: "success", msg: data.message });
-        showToast("🔐 Password updated successfully!", "success");
+        showToast("🔐 Password updated! Signing out to refresh session...", "success");
         setPwForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+        setTimeout(() => signOut({ callbackUrl: apiUrl("/login") }), 2500);
       } else {
         setPwStatus({ type: "error", msg: data.error || "Failed to update password." });
       }
@@ -272,23 +333,23 @@ export default function SettingsPage() {
         title="Settings"
         description="Manage your account credentials, company configuration, and project templates."
         badge="SYSTEM CONFIG"
-        icon={<Settings className="w-7 h-7 text-indigo-600 dark:text-indigo-400 animate-pulse" />}
+        icon={<Settings className="w-7 h-7 text-blue-600 dark:text-blue-400" />}
       />
 
       {/* ── Account Credentials Section ────────────────────────────────────── */}
       <div>
         {/* Section heading */}
         <div className="flex items-center gap-3 mb-4">
-          <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20">
-            <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+          <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20">
+            <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
               Account Credentials
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
               Logged in as{" "}
-              <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+              <span className="font-semibold text-blue-600 dark:text-blue-400">
                 {session?.user?.email || "you"}
               </span>
             </p>
@@ -297,14 +358,14 @@ export default function SettingsPage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* ── Change Email Card ─────────────────────────────────────────── */}
-          <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 shadow-xl dark:shadow-2xl">
+          <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6">
             {/* Card header */}
-            <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4 mb-5">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Mail className="w-4 h-4 text-indigo-500" />
+            <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4 mb-5">
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+                <Mail className="w-4 h-4 text-blue-500" />
                 Change Email Address
               </h3>
-              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20">
+              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
                 IDENTITY
               </span>
             </div>
@@ -329,7 +390,7 @@ export default function SettingsPage() {
               <button
                 type="submit"
                 disabled={emailLoading || !emailForm.currentPassword || !emailForm.newEmail}
-                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed mt-1"
+                className="w-full py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 active:scale-[0.98] text-white font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed mt-1"
               >
                 {emailLoading ? (
                   <>
@@ -344,21 +405,21 @@ export default function SettingsPage() {
                 )}
               </button>
 
-              <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center leading-relaxed">
+              <p className="text-[11px] text-zinc-400 dark:text-zinc-500 text-center leading-relaxed">
                 You will be signed out automatically after updating your email.
               </p>
             </form>
           </div>
 
           {/* ── Change Password Card ──────────────────────────────────────── */}
-          <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 shadow-xl dark:shadow-2xl">
+          <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6">
             {/* Card header */}
-            <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4 mb-5">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Lock className="w-4 h-4 text-violet-500" />
+            <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4 mb-5">
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-zinc-500" />
                 Change Password
               </h3>
-              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-400 border border-violet-200 dark:border-violet-500/20">
+              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-zinc-50 dark:bg-zinc-500/10 text-zinc-700 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-500/20">
                 SECURITY
               </span>
             </div>
@@ -374,7 +435,7 @@ export default function SettingsPage() {
                 label="New Password"
                 value={pwForm.newPassword}
                 onChange={(v) => setPwForm((f) => ({ ...f, newPassword: v }))}
-                placeholder="Enter new password (min. 4 chars)"
+                placeholder="Min 10 chars, upper, lower & number"
               />
               <PasswordField
                 label="Confirm New Password"
@@ -413,7 +474,7 @@ export default function SettingsPage() {
                   !pwForm.newPassword ||
                   !pwForm.confirmPassword
                 }
-                className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-500 active:scale-[0.98] text-white font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed mt-1"
+                className="w-full py-3 rounded-xl bg-zinc-600 hover:bg-zinc-500 active:scale-[0.98] text-white font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed mt-1"
               >
                 {pwLoading ? (
                   <>
@@ -428,8 +489,8 @@ export default function SettingsPage() {
                 )}
               </button>
 
-              <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center leading-relaxed">
-                Your session remains active after a password change.
+              <p className="text-[11px] text-zinc-400 dark:text-zinc-500 text-center leading-relaxed">
+                All active sessions will be invalidated and you will be asked to sign in again.
               </p>
             </form>
           </div>
@@ -440,67 +501,104 @@ export default function SettingsPage() {
       {session?.user?.role === "OWNER" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Company Identity */}
-        <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-8 shadow-xl dark:shadow-2xl space-y-6">
-          <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+        <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 md:p-8 space-y-6">
+          <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4">
+            <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
               Company Identity
             </h2>
-            <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20">
+            <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
               TENANT CONTROL
             </span>
           </div>
 
           <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setCompanySaved(true);
-              showToast("✓ Company settings saved successfully", "success");
-              setTimeout(() => setCompanySaved(false), 2000);
-            }}
+            onSubmit={handleSaveCompanySettings}
             className="space-y-4 text-xs"
           >
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Company Name:
               </label>
               <input
                 type="text"
+                required
+                disabled={companyLoading}
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition-all font-medium"
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 transition-all font-medium disabled:opacity-60"
               />
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
+                  Shift Start (IST)
+                </label>
+                <input
+                  type="time"
+                  value={workStartTime}
+                  onChange={(e) => setWorkStartTime(e.target.value)}
+                  className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
+                  Shift End (IST)
+                </label>
+                <input
+                  type="time"
+                  value={workEndTime}
+                  onChange={(e) => setWorkEndTime(e.target.value)}
+                  className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
+                  Grace Period (Min)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={graceMinutes}
+                  onChange={(e) => setGraceMinutes(e.target.value)}
+                  className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 font-mono"
+                />
+              </div>
+            </div>
+
             <div>
-              <label className="text-slate-700 dark:text-slate-300 font-semibold block mb-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
                 Default Currency:
               </label>
               <input
                 type="text"
-                value="INR (₹)"
-                disabled
-                className="w-full bg-slate-100 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-slate-500 dark:text-slate-400 font-mono"
+                value={defaultCurrency}
+                onChange={(e) => setDefaultCurrency(e.target.value.toUpperCase())}
+                maxLength={10}
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 font-mono outline-none focus:border-blue-500"
               />
             </div>
 
             <button
               type="submit"
-              className="px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2 mt-2"
+              disabled={companySaving || companyLoading}
+              className="px-5 py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-xs shadow-sm transition-all flex items-center gap-2 mt-2 disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
-              <span>{companySaved ? "Settings Saved!" : "Save Company Settings"}</span>
+              <span>{companySaving ? "Saving..." : companySaved ? "Settings Saved!" : "Save Company Settings"}</span>
             </button>
           </form>
         </div>
 
         {/* Playbooks Template */}
-        <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-8 shadow-xl dark:shadow-2xl space-y-6">
-          <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Sliders className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+        <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 md:p-8 space-y-6">
+          <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4">
+            <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+              <Sliders className="w-5 h-5 text-blue-600 dark:text-blue-400" />
               Standardized Project Playbooks
             </h2>
-            <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20">
+            <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
               4 TEMPLATES
             </span>
           </div>
@@ -509,52 +607,49 @@ export default function SettingsPage() {
             {playbooks.map((pb) => (
               <div
                 key={pb.code}
-                className="p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-950/40 border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3 shadow-xs dark:shadow-lg hover:border-indigo-500/40 transition-all"
+                className="p-4 rounded-lg bg-zinc-50/80 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3 shadow-xs hover:border-blue-500/40 transition-all"
               >
                 <div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100 text-sm">
+                  <div className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">
                     {pb.name}
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono mt-0.5">
                     Code: {pb.code} • {pb.stages} Execution Stages
                   </div>
                 </div>
-                <button
-                  onClick={() => showToast(`✏️ Editing playbook template ${pb.code}`, "info")}
-                  className="px-3.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs border border-slate-200 dark:border-slate-700 transition-all"
-                >
-                  Edit Template
-                </button>
+                <span className="px-3 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-mono font-bold text-[10px] border border-emerald-200 dark:border-emerald-500/20">
+                  ACTIVE
+                </span>
               </div>
             ))}
           </div>
         </div>
         
         {/* Workforce Automation */}
-        <div className="bg-white/80 dark:bg-slate-900/60 backdrop-blur-xl rounded-3xl border border-slate-200/80 dark:border-slate-800/80 p-6 md:p-8 shadow-xl dark:shadow-2xl space-y-6 md:col-span-2">
-          <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-4">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Clock className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+        <div className="bg-white dark:bg-[#111113] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 md:p-8 space-y-6 md:col-span-2">
+          <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4">
+            <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+              <Clock className="w-5 h-5 text-blue-600 dark:text-blue-400" />
               Workforce Automation
             </h2>
-            <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20">
+            <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
               TIME TRACKING
             </span>
           </div>
 
-          <form className="space-y-4 text-xs">
-            <div className="flex flex-col md:flex-row items-center justify-between p-4 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl gap-4">
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-col md:flex-row items-center justify-between p-4 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl gap-4">
               <div className="flex-1">
-                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">Force Team Mass Action</h3>
-                <p className="text-slate-500 dark:text-slate-400 mt-1 max-w-sm">Instantly puts all currently working employees onto a Lunch Break, or forces all employees on break back to work.</p>
+                <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">Force Team Mass Action</h3>
+                <p className="text-zinc-500 dark:text-zinc-400 mt-1 max-w-sm">Instantly puts all currently working employees onto a Lunch Break, or forces all employees on break back to work.</p>
               </div>
               
               <div className="flex flex-col sm:flex-row gap-3">
                 <button
                   type="button"
-                  onClick={forceMassLunchBreak}
+                  onClick={() => setPendingMassAction("START_LUNCH")}
                   disabled={lunchLoading}
-                  className="px-6 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
+                  className="px-6 py-3 rounded-xl bg-zinc-600 hover:bg-zinc-500 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
                 >
                   {lunchLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Clock className="w-4 h-4" />}
                   <span>Trigger Lunch</span>
@@ -562,19 +657,33 @@ export default function SettingsPage() {
 
                 <button
                   type="button"
-                  onClick={forceMassResumeWork}
+                  onClick={() => setPendingMassAction("RESUME_WORK")}
                   disabled={lunchLoading}
-                  className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
+                  className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
                 >
                   {lunchLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
                   <span>Resume Work</span>
                 </button>
               </div>
             </div>
-          </form>
+          </div>
         </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={!!pendingMassAction}
+        onClose={() => setPendingMassAction(null)}
+        onConfirm={executeMassAction}
+        title={pendingMassAction === "START_LUNCH" ? "Confirm Mass Lunch Break" : "Confirm Mass Resume Work"}
+        message={
+          pendingMassAction === "START_LUNCH"
+            ? "This will immediately move all currently working employees onto Lunch Break. Proceed?"
+            : "This will immediately resume active work timers for all employees currently on break. Proceed?"
+        }
+        confirmText={pendingMassAction === "START_LUNCH" ? "Yes, Trigger Lunch" : "Yes, Resume All"}
+        isDestructive={pendingMassAction === "START_LUNCH"}
+      />
     </div>
   );
 }

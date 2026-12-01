@@ -1,21 +1,13 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  reactStrictMode: false,
+  reactStrictMode: true,
+  poweredByHeader: false,
   output: "standalone",
   basePath: "/crmtesting",
-  env: {
-    NEXTAUTH_URL: process.env.NEXTAUTH_URL || "https://crm.emperorsmartsolutions.com/crmtesting/api/auth",
-  },
-  swcMinify: true,
   productionBrowserSourceMaps: false,
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
-  typescript: {
-    ignoreBuildErrors: true,
-  },
   async rewrites() {
-    const chatbotUrl = process.env.CHATBOT_URL || "http://187.127.158.24:3300";
+    const chatbotUrl = process.env.CHATBOT_URL?.replace(/\/+$/, "");
+    if (!chatbotUrl) return [];
     return [
       {
         source: "/api/bots/:path*",

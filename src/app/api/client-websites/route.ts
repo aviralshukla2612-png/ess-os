@@ -1,27 +1,24 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
+import { requireRole } from "@/lib/auth";
 import { notifyAdmins } from "@/lib/notifications";
+import { clientWebsiteCreateSchema, parsePaginationParams } from "@/lib/validations";
+import { logActivityEvent } from "@/lib/events";
 
 export async function GET(req: Request) {
+  const authRes = await requireRole(["OWNER", "SALES"], "client-websites");
+  if (authRes instanceof NextResponse) return authRes;
+
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-
-    // Accessible to OWNER, SUB_ADMIN, and SALES
-    if (!["OWNER", "SUB_ADMIN", "SALES"].includes(user.activeRole)) {
-      return NextResponse.json({ success: false, error: "Forbidden: Access restricted" }, { status: 403 });
-    }
-
-    const { searchParams } = new URL(req.url);
+    const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 50, 100);
     const search = searchParams.get("search")?.trim() || "";
-    const filter = searchParams.get("filter") || "ALL"; // ALL, DUE_SOON, ACTIVE, EXPIRED
+    const filter = searchParams.get("filter") || "ALL";
 
     const now = new Date();
-    const thirtyDaysFromNow = new Date();
-    thirtyDaysFromNow.setDate(now.getDate() + 30);
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+    const thirtyDaysFromNow = new Date(startOfToday);
+    thirtyDaysFromNow.setDate(thirtyDaysFromNow.getDate() + 30);
 
     const where: any = {};
 
@@ -35,142 +32,119 @@ export async function GET(req: Request) {
     }
 
     if (filter === "DUE_SOON") {
-      where.serverDate = {
-        gte: now,
-        lte: thirtyDaysFromNow,
-      };
+      where.serverDate = { gte: startOfToday, lte: thirtyDaysFromNow };
     } else if (filter === "EXPIRED") {
-      where.serverDate = {
-        lt: now,
-      };
+      where.serverDate = { lt: startOfToday };
+    } else if (filter === "ACTIVE") {
+      where.OR = [
+        ...(where.OR ? [{ AND: [{ OR: where.OR }, { serverDate: { gt: thirtyDaysFromNow } }] }] : [{ serverDate: { gt: thirtyDaysFromNow } }]),
+      ];
+      if (!search) {
+        where.serverDate = { gt: thirtyDaysFromNow };
+        delete where.OR;
+      }
     }
 
-    const websites = await prisma.clientWebsite.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      include: {
-        createdBy: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            designation: true,
-            activeRole: true,
+    const [total, websites, revenueAgg, totalWebsites, renewalsDueSoon] = await Promise.all([
+      prisma.clientWebsite.count({ where }),
+      prisma.clientWebsite.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        include: {
+          createdBy: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              designation: true,
+              activeRole: true,
+            },
           },
         },
-      },
-    });
-
-    // Compute stats
-    const allRecords = await prisma.clientWebsite.findMany({
-      select: { price: true, serverPrice: true, serverDate: true },
-    });
-
-    const totalWebsites = allRecords.length;
-    const totalWebsiteRevenue = allRecords.reduce((sum, item) => sum + (item.price || 0), 0);
-    const totalServerRevenue = allRecords.reduce((sum, item) => sum + (item.serverPrice || 0), 0);
-    const renewalsDueSoon = allRecords.filter((item) => {
-      if (!item.serverDate) return false;
-      const d = new Date(item.serverDate);
-      return d >= now && d <= thirtyDaysFromNow;
-    }).length;
+      }),
+      prisma.clientWebsite.aggregate({
+        _sum: { price: true, serverPrice: true },
+      }),
+      prisma.clientWebsite.count(),
+      prisma.clientWebsite.count({
+        where: { serverDate: { gte: startOfToday, lte: thirtyDaysFromNow } },
+      }),
+    ]);
 
     return NextResponse.json({
       success: true,
       data: websites,
       stats: {
         totalWebsites,
-        totalWebsiteRevenue,
-        totalServerRevenue,
+        totalWebsiteRevenue: revenueAgg._sum.price || 0,
+        totalServerRevenue: revenueAgg._sum.serverPrice || 0,
         renewalsDueSoon,
       },
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     });
-  } catch (error: any) {
-    console.error("Error fetching client websites:", error);
-    return NextResponse.json({ success: false, error: error?.message || "Failed to fetch client websites" }, { status: 500 });
+  } catch (error) {
+    console.error("GET /api/client-websites error:", error);
+    return NextResponse.json({ success: false, error: "Failed to fetch client websites" }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
+  const authRes = await requireRole(["OWNER", "SALES"], "client-websites");
+  if (authRes instanceof NextResponse) return authRes;
+
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    const rawBody = await req.json().catch(() => null);
+    const parsed = clientWebsiteCreateSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: parsed.error.issues[0]?.message || "Invalid website record" },
+        { status: 400 }
+      );
     }
 
-    if (!["OWNER", "SUB_ADMIN", "SALES"].includes(user.activeRole)) {
-      return NextResponse.json({ success: false, error: "Forbidden: Sales and Admin only" }, { status: 403 });
-    }
-
-    const body = await req.json();
-    const {
-      clientName,
-      mobileNumber,
-      dateOfDevelopment,
-      websiteLink,
-      websiteDetails,
-      price,
-      serverDate,
-      serverPrice,
-      status,
-    } = body;
-
-    if (!clientName || !clientName.trim()) {
-      return NextResponse.json({ success: false, error: "Client name is required" }, { status: 400 });
-    }
-
-    if (!mobileNumber || !mobileNumber.trim()) {
-      return NextResponse.json({ success: false, error: "Mobile number is required" }, { status: 400 });
-    }
-
-    const cleanMobile = mobileNumber.replace(/\D/g, "");
-    if (cleanMobile.length !== 10) {
-      return NextResponse.json({ success: false, error: "Mobile number must be exactly 10 digits" }, { status: 400 });
-    }
-
+    const data = parsed.data;
     const newRecord = await prisma.clientWebsite.create({
       data: {
-        clientName: clientName.trim(),
-        mobileNumber: cleanMobile,
-        dateOfDevelopment: dateOfDevelopment ? new Date(dateOfDevelopment) : null,
-        websiteLink: websiteLink ? websiteLink.trim() : null,
-        websiteDetails: websiteDetails ? websiteDetails.trim() : null,
-        price: typeof price === "number" ? price : parseFloat(price || "0") || 0,
-        serverDate: serverDate ? new Date(serverDate) : null,
-        serverPrice: typeof serverPrice === "number" ? serverPrice : parseFloat(serverPrice || "0") || 0,
-        status: status || "ACTIVE",
-        createdById: user.id,
+        clientName: data.clientName,
+        mobileNumber: data.mobileNumber,
+        dateOfDevelopment: data.dateOfDevelopment ?? null,
+        websiteLink: data.websiteLink ?? null,
+        websiteDetails: data.websiteDetails ?? null,
+        price: data.price,
+        serverDate: data.serverDate ?? null,
+        serverPrice: data.serverPrice,
+        status: data.status,
+        createdById: authRes.id,
       },
       include: {
         createdBy: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            designation: true,
-            activeRole: true,
-          },
+          select: { id: true, name: true, email: true, designation: true, activeRole: true },
         },
       },
     });
 
-    // Notify admins if created by salesperson or sub-admin
+    await logActivityEvent({
+      eventType: "CLIENT_WEBSITE_CREATED",
+      actorId: authRes.id,
+      entityType: "CLIENT_WEBSITE",
+      entityId: newRecord.id,
+      metadata: { clientName: newRecord.clientName, price: newRecord.price },
+    });
+
     notifyAdmins({
-      title: `🌐 New Client Website: ${newRecord.clientName}`,
-      message: `${user.name} added website & server details for ${newRecord.clientName}. Price: ₹${newRecord.price.toLocaleString("en-IN")}, Server: ₹${newRecord.serverPrice.toLocaleString("en-IN")}.`,
+      title: `New Client Website: ${newRecord.clientName}`,
+      message: `${authRes.name} added website details for ${newRecord.clientName}. Price: ₹${newRecord.price.toLocaleString("en-IN")}, Server: ₹${newRecord.serverPrice.toLocaleString("en-IN")}.`,
       linkUrl: "/client-websites",
       type: "WEBSITE_CREATED",
       urgency: "MEDIUM",
-      metadata: {
-        websiteId: newRecord.id,
-        clientName: newRecord.clientName,
-        price: newRecord.price,
-      },
+      metadata: { websiteId: newRecord.id, clientName: newRecord.clientName },
     }).catch(() => {});
 
-    return NextResponse.json({ success: true, data: newRecord });
-  } catch (error: any) {
-    console.error("Error creating client website record:", error);
-    return NextResponse.json({ success: false, error: error?.message || "Failed to save client website details" }, { status: 500 });
+    return NextResponse.json({ success: true, data: newRecord }, { status: 201 });
+  } catch (error) {
+    console.error("POST /api/client-websites error:", error);
+    return NextResponse.json({ success: false, error: "Failed to save client website details" }, { status: 500 });
   }
 }

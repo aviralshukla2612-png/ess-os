@@ -26,64 +26,75 @@ export function ConfirmModal({
   return (
     <AnimatePresence>
       {isOpen && (
-        <>
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={onClose}
+          className="fixed inset-0 z-[100] bg-zinc-950/50 flex items-center justify-center p-4"
+        >
           <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="fixed inset-0 z-[100] bg-slate-900/40 dark:bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+            initial={{ opacity: 0, scale: 0.98, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.98, y: 8 }}
+            transition={{ duration: 0.15 }}
+            onClick={(e) => e.stopPropagation()}
+            role="alertdialog"
+            aria-modal="true"
+            className="w-full max-w-md bg-white dark:bg-[#111113] border border-zinc-200 dark:border-zinc-800 p-5 shadow-elevated rounded-xl"
           >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl rounded-3xl"
-            >
-            <div className="flex items-start justify-between mb-4">
-              <div className={`p-3 rounded-2xl ${isDestructive ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-400' : 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'}`}>
-                <AlertTriangle className="w-6 h-6" />
+            <div className="flex items-start justify-between mb-3">
+              <div
+                className={`p-2 rounded-lg border ${
+                  isDestructive
+                    ? "bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 border-red-200 dark:border-red-500/20"
+                    : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700"
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4" />
               </div>
               <button
+                type="button"
                 onClick={onClose}
-                className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"
+                aria-label="Close dialog"
+                className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-            
-            <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100 mb-2">
+
+            <h3 className="text-[15px] font-semibold text-zinc-950 dark:text-zinc-50 mb-1.5">
               {title}
             </h3>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mb-8">
+            <p className="text-[13px] text-zinc-500 dark:text-zinc-400 leading-relaxed mb-6">
               {message}
             </p>
-            
-            <div className="flex items-center justify-end gap-3">
+
+            <div className="flex items-center justify-end gap-2">
               <button
+                type="button"
                 onClick={onClose}
-                className="px-5 py-2.5 rounded-xl font-bold text-sm text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors"
+                className="h-9 px-3.5 rounded-lg font-medium text-[13px] text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 transition-colors"
               >
                 {cancelText}
               </button>
               <button
+                type="button"
                 onClick={() => {
                   onConfirm();
                   onClose();
                 }}
-                className={`px-5 py-2.5 rounded-xl font-bold text-sm text-white shadow-sm transition-all active:scale-95 ${
+                className={`h-9 px-4 rounded-lg font-medium text-[13px] transition-colors ${
                   isDestructive
-                    ? 'bg-rose-600 hover:bg-rose-500'
-                    : 'bg-indigo-600 hover:bg-indigo-500'
+                    ? "bg-red-600 hover:bg-red-700 text-white"
+                    : "bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900"
                 }`}
               >
                 {confirmText}
               </button>
             </div>
           </motion.div>
-          </motion.div>
-        </>
+        </motion.div>
       )}
     </AnimatePresence>
   );

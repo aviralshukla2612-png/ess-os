@@ -1,53 +1,58 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAuth } from "@/lib/auth";
+import { requireAuth, hasSubAdminModule } from "@/lib/auth";
+import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { parsePaginationParams } from "@/lib/validations";
+import { z } from "zod";
+
+const createDailyUpdateSchema = z.object({
+  projectId: z.string().trim().optional().nullable(),
+  title: z.string().trim().min(2, "Title is required").max(200),
+  content: z.string().trim().min(2, "Content is required").max(4000),
+  blockers: z.string().trim().max(2000).optional().nullable(),
+  healthStatus: z.enum(["ON_TRACK", "AT_RISK", "BLOCKED"]).default("ON_TRACK"),
+});
 
 export async function GET(req: Request) {
   const authRes = await requireAuth();
   if (authRes instanceof NextResponse) return authRes;
 
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+  }
+
   try {
-    const { searchParams } = new URL(req.url);
-    const dateParam = searchParams.get("date"); // e.g. "2026-09-18"
+    const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 50, 100);
+    const dateParam = searchParams.get("date");
     const employeeId = searchParams.get("employeeId");
     const projectId = searchParams.get("projectId");
     const healthStatus = searchParams.get("healthStatus");
-    const limit = parseInt(searchParams.get("limit") || "50", 10);
-    const page = parseInt(searchParams.get("page") || "1", 10);
 
-    const isEmployee = authRes.activeRole === "EMPLOYEE";
+    const canViewAllFeed =
+      authRes.activeRole === "OWNER" ||
+      hasSubAdminModule(authRes, "daily-updates") ||
+      hasSubAdminModule(authRes, "projects") ||
+      hasSubAdminModule(authRes, "overview");
+
     const whereClause: any = {};
 
-    // Strict Role Privacy:
-    // If EMPLOYEE, restrict strictly to their own submitted daily updates
-    if (isEmployee) {
+    // Allowlist-based scoping: only Owner/permitted Sub-Admin sees everyone's updates
+    if (!canViewAllFeed) {
       whereClause.authorId = authRes.id;
-    } else {
-      // Admin / Sub-Admin can filter by any employee
-      if (employeeId && employeeId !== "ALL") {
-        const emp = await prisma.employee.findUnique({
-          where: { id: employeeId },
-          select: { userId: true },
-        });
-        if (emp?.userId) {
-          whereClause.authorId = emp.userId;
-        } else {
-          whereClause.authorId = employeeId;
-        }
-      }
+    } else if (employeeId && employeeId !== "ALL") {
+      const emp = await prisma.employee.findUnique({
+        where: { id: employeeId },
+        select: { userId: true },
+      });
+      whereClause.authorId = emp?.userId || employeeId;
     }
 
-    // Date filtering: defaults to all or filtered by start/end of chosen day
-    if (dateParam) {
-      const startOfDay = new Date(`${dateParam}T00:00:00.000Z`);
-      const endOfDay = new Date(`${dateParam}T23:59:59.999Z`);
-      whereClause.createdAt = {
-        gte: startOfDay,
-        lte: endOfDay,
-      };
+    if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+      const { startOfDay, endOfDay } = getISTDayRange(dateParam);
+      whereClause.createdAt = { gte: startOfDay, lte: endOfDay };
     }
 
-    if (projectId) {
+    if (projectId && projectId !== "ALL") {
       whereClause.projectId = projectId;
     }
 
@@ -61,7 +66,7 @@ export async function GET(req: Request) {
         where: whereClause,
         orderBy: { createdAt: "desc" },
         take: limit,
-        skip: (page - 1) * limit,
+        skip,
         include: {
           author: {
             select: {
@@ -72,9 +77,7 @@ export async function GET(req: Request) {
               department: true,
               avatarUrl: true,
               activeRole: true,
-              employeeProfile: {
-                select: { id: true, employeeIdCode: true },
-              },
+              employeeProfile: { select: { id: true, employeeIdCode: true } },
             },
           },
           project: {
@@ -97,35 +100,17 @@ export async function GET(req: Request) {
       }),
     ]);
 
-    // Calculate Summary Stats (Scoped to user permissions)
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
-    const statsWhere: any = { createdAt: { gte: todayStart } };
-    if (isEmployee) {
+    const { startOfDay: todayStart, endOfDay: todayEnd } = getISTDayRange();
+    const statsWhere: any = { createdAt: { gte: todayStart, lte: todayEnd } };
+    if (!canViewAllFeed) {
       statsWhere.authorId = authRes.id;
     }
 
     const [todayUpdatesCount, distinctProjectsCount, blockersCount, criticalCount] = await Promise.all([
-      prisma.clientUpdate.count({
-        where: statsWhere,
-      }),
-      prisma.clientUpdate.groupBy({
-        by: ["projectId"],
-        where: statsWhere,
-      }),
-      prisma.clientUpdate.count({
-        where: {
-          ...statsWhere,
-          blockers: { not: null },
-        },
-      }),
-      prisma.clientUpdate.count({
-        where: {
-          ...statsWhere,
-          healthStatus: { in: ["AT_RISK", "BLOCKED"] },
-        },
-      }),
+      prisma.clientUpdate.count({ where: statsWhere }),
+      prisma.clientUpdate.groupBy({ by: ["projectId"], where: statsWhere }),
+      prisma.clientUpdate.count({ where: { ...statsWhere, blockers: { not: null } } }),
+      prisma.clientUpdate.count({ where: { ...statsWhere, healthStatus: { in: ["AT_RISK", "BLOCKED"] } } }),
     ]);
 
     const validDistinctProjects = distinctProjectsCount.filter((p) => p.projectId !== null);
@@ -174,12 +159,12 @@ export async function GET(req: Request) {
       success: true,
       data: {
         updates: formattedUpdates,
-        isEmployeeView: isEmployee,
+        isEmployeeView: !canViewAllFeed,
         pagination: {
           total: totalCount,
           page,
           limit,
-          totalPages: Math.ceil(totalCount / limit) || 1,
+          totalPages: Math.max(1, Math.ceil(totalCount / limit)),
         },
         stats: {
           totalSubmissionsToday: todayUpdatesCount,
@@ -191,7 +176,7 @@ export async function GET(req: Request) {
     });
   } catch (error) {
     console.error("GET /api/daily-updates error:", error);
-    return NextResponse.json({ success: false, error: "Failed to fetch master daily updates feed" }, { status: 500 });
+    return NextResponse.json({ success: false, error: "Failed to fetch daily updates" }, { status: 500 });
   }
 }
 
@@ -199,17 +184,22 @@ export async function POST(req: Request) {
   const authRes = await requireAuth();
   if (authRes instanceof NextResponse) return authRes;
 
-  try {
-    const body = await req.json();
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+  }
 
-    if (!body.title || !body.content) {
+  try {
+    const rawBody = await req.json().catch(() => null);
+    const parsed = createDailyUpdateSchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: "Title and content are required" },
+        { success: false, error: parsed.error.issues[0]?.message || "Title and content are required" },
         { status: 400 }
       );
     }
 
-    const projectId = body.projectId && body.projectId.trim() !== "" ? body.projectId.trim() : null;
+    const body = parsed.data;
+    const projectId = body.projectId && body.projectId.length > 0 ? body.projectId : null;
 
     if (projectId) {
       const project = await prisma.project.findUnique({
@@ -223,50 +213,37 @@ export async function POST(req: Request) {
       });
 
       if (!project) {
-        return NextResponse.json(
-          { success: false, error: "Project not found" },
-          { status: 404 }
-        );
+        return NextResponse.json({ success: false, error: "Project not found" }, { status: 404 });
       }
 
-      // Role verification: If EMPLOYEE, verify assigned
-      if (authRes.activeRole === "EMPLOYEE") {
-        const isAssigned = project.memberships.some(
-          (m) => m.employeeId === authRes.employeeId || m.employee?.userId === authRes.id
+      const canPostAnyProject =
+        authRes.activeRole === "OWNER" || hasSubAdminModule(authRes, "projects");
+      const isAssigned = project.memberships.some(
+        (m) => m.employeeId === authRes.employeeId || m.employee?.userId === authRes.id
+      );
+
+      if (!canPostAnyProject && !isAssigned) {
+        return NextResponse.json(
+          { success: false, error: "Forbidden: You are not an active member on this project" },
+          { status: 403 }
         );
-        if (!isAssigned) {
-          return NextResponse.json(
-            { success: false, error: "Forbidden: You are not an active member on this project" },
-            { status: 403 }
-          );
-        }
       }
     }
-
-    const healthStatus = ["ON_TRACK", "AT_RISK", "BLOCKED"].includes(body.healthStatus)
-      ? body.healthStatus
-      : "ON_TRACK";
 
     const newUpdate = await prisma.clientUpdate.create({
       data: {
         projectId: projectId || undefined,
-        title: body.title.trim(),
-        content: body.content.trim(),
-        blockers: body.blockers?.trim() || null,
-        healthStatus,
+        title: body.title,
+        content: body.content,
+        blockers: body.blockers || null,
+        healthStatus: body.healthStatus,
         authorId: authRes.id,
       },
     });
 
-    return NextResponse.json({
-      success: true,
-      data: newUpdate,
-    });
+    return NextResponse.json({ success: true, data: newUpdate }, { status: 201 });
   } catch (error) {
     console.error("POST /api/daily-updates error:", error);
-    return NextResponse.json(
-      { success: false, error: "Failed to create daily update" },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: false, error: "Failed to create daily update" }, { status: 500 });
   }
 }

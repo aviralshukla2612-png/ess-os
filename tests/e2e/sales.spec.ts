@@ -1,7 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 
 const authenticateAsSales = async (page: Page) => {
-  await page.goto('/ess-crm/login');
+  await page.goto('/crmtesting/login');
   await page.getByPlaceholder('dev.patel@esscompany.com').clear();
   await page.getByPlaceholder('dev.patel@esscompany.com').pressSequentially('sales@test.com', { delay: 10 });
   await page.getByPlaceholder('Enter your password').clear();
@@ -14,7 +14,7 @@ const authenticateAsSales = async (page: Page) => {
   await page.click('button[type="submit"]');
   await callbackDone;
 
-  const sessionRes = await page.request.get('/ess-crm/api/auth/session');
+  const sessionRes = await page.request.get('/crmtesting/api/auth/session');
   const session = await sessionRes.json();
   expect(session?.user?.role).toBe('SALES');
 };
@@ -25,9 +25,9 @@ test.describe('SALES E2E Access', () => {
   });
 
   const allowedRoutes = [
-    { url: '/ess-crm/leads', text: 'Sales CRM' },
-    { url: '/ess-crm/clients', text: 'Client Directory' },
-    { url: '/ess-crm/projects', text: 'Projects' } 
+    { url: '/crmtesting/leads', text: 'Sales CRM' },
+    { url: '/crmtesting/clients', text: 'Client Directory' },
+    { url: '/crmtesting/projects', text: 'Projects' } 
   ];
 
   for (const route of allowedRoutes) {
@@ -40,10 +40,10 @@ test.describe('SALES E2E Access', () => {
   }
 
   const forbiddenRoutes = [
-    '/ess-crm/owner',
-    '/ess-crm/finance',
-    '/ess-crm/employees',
-    '/ess-crm/audit'
+    '/crmtesting/owner',
+    '/crmtesting/finance',
+    '/crmtesting/employees',
+    '/crmtesting/audit'
   ];
 
   for (const route of forbiddenRoutes) {
