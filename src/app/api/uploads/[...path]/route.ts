@@ -9,11 +9,12 @@ const SAFE_MIME_TYPES: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".webp": "image/webp",
+  ".heic": "image/heic",
   ".pdf": "application/pdf",
 };
 
 // Matches kyc-<ownerUserId>-<suffix>.<ext>
-const KYC_FILENAME_REGEX = /^kyc-([0-9a-fA-F-]{36})-[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|pdf)$/;
+const KYC_FILENAME_REGEX = /^kyc-([0-9a-fA-F-]{36})-[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|heic|pdf)$/;
 
 export async function GET(
   req: Request,
