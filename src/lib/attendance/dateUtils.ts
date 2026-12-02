@@ -5,9 +5,42 @@
 
 export const IST_TIMEZONE = "Asia/Kolkata";
 export const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
-export const STANDARD_SHIFT_START_HOUR = 9;
-export const STANDARD_SHIFT_START_MINUTE = 30; // 09:30 AM IST grace period
+export const STANDARD_SHIFT_START_HOUR = 10;
+export const STANDARD_SHIFT_START_MINUTE = 15; // Default 10:00 AM + 15m grace when SystemSetting unset
 export const ALLOWED_BREAK_MINUTES = 55;
+
+export function parseTimeHHMM(value: string | undefined | null, fallbackH: number, fallbackM: number): { hour: number; minute: number } {
+  if (!value) return { hour: fallbackH, minute: fallbackM };
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!match) return { hour: fallbackH, minute: fallbackM };
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return { hour: fallbackH, minute: fallbackM };
+  return { hour: h, minute: m };
+}
+
+/**
+ * Computes UTC Date corresponding to a specific HH:MM in IST on the calendar day of `referenceDate`.
+ */
+export function getISTDateTimeAt(referenceDate: Date, hour: number, minute: number): Date {
+  const dateKey = getISTDateString(referenceDate);
+  const [year, month, day] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day, hour, minute, 0, 0) - IST_OFFSET_MS);
+}
+
+/**
+ * Work-related pauses (Client Calls / Meetings) do not count against the 55-minute Lunch+Tea cap.
+ */
+export function isNonPenaltyBreak(statusType?: string | null, notes?: string | null): boolean {
+  const combined = `${statusType || ""} ${notes || ""}`.toLowerCase();
+  return (
+    statusType === "CLIENT_CALL" ||
+    statusType === "MEETING" ||
+    combined.includes("client call") ||
+    combined.includes("client_call") ||
+    combined.includes("meeting")
+  );
+}
 
 /**
  * Validates that a YYYY-MM-DD string represents a real calendar date (rejects 2026-02-31, etc.).
@@ -141,14 +174,16 @@ export function isLateArrival(
 export function calculateNetWorkAndBreakMinutes(
   punchIn: Date,
   punchOut: Date,
-  breakEvents: Array<{ startedAt: Date; endedAt: Date | null }>
+  breakEvents: Array<{ startedAt: Date; endedAt: Date | null; statusType?: string | null; notes?: string | null }>
 ): { elapsedMinutes: number; breakMinutes: number; netWorkMinutes: number } {
   const startMs = new Date(punchIn).getTime();
   const endMs = Math.max(startMs, new Date(punchOut).getTime());
   const elapsedMinutes = Math.max(0, Math.floor((endMs - startMs) / 60_000));
 
-  // Clamp and merge overlapping break intervals inside [startMs, endMs]
+  // Clamp and merge overlapping penalty break intervals inside [startMs, endMs]
+  // Work-related Client Calls & Meetings are excluded from the 55-minute Lunch+Tea deduction.
   const intervals = breakEvents
+    .filter((b) => !isNonPenaltyBreak(b.statusType, b.notes))
     .map((b) => {
       const bStart = Math.max(startMs, new Date(b.startedAt).getTime());
       const rawEnd = b.endedAt ? new Date(b.endedAt).getTime() : endMs;

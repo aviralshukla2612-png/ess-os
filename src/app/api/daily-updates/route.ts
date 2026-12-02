@@ -10,7 +10,8 @@ const createDailyUpdateSchema = z.object({
   title: z.string().trim().min(2, "Title is required").max(200),
   content: z.string().trim().min(2, "Content is required").max(4000),
   blockers: z.string().trim().max(2000).optional().nullable(),
-  healthStatus: z.enum(["ON_TRACK", "AT_RISK", "BLOCKED"]).default("ON_TRACK"),
+  healthStatus: z.enum(["ON_TRACK", "AT_RISK", "BLOCKED", "WAITING_ON_CLIENT"]).default("ON_TRACK"),
+  visibility: z.enum(["INTERNAL", "CLIENT_VISIBLE"]).default("INTERNAL"),
 });
 
 export async function GET(req: Request) {
@@ -133,6 +134,7 @@ export async function GET(req: Request) {
         content: u.content,
         blockers: u.blockers || null,
         healthStatus: u.healthStatus || "ON_TRACK",
+        visibility: u.visibility || "INTERNAL",
         createdAt: u.createdAt,
         formattedDate: new Date(u.createdAt).toLocaleDateString("en-US", {
           timeZone: "Asia/Kolkata",
@@ -237,6 +239,7 @@ export async function POST(req: Request) {
         content: body.content,
         blockers: body.blockers || null,
         healthStatus: body.healthStatus,
+        visibility: body.visibility,
         authorId: authRes.id,
       },
     });

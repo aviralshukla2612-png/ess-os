@@ -36,7 +36,7 @@ export const metadata = {
 const themeInitScript = `
 (function() {
   try {
-    var mode = localStorage.getItem('ess-theme') || 'light';
+    var mode = localStorage.getItem('ess-theme') || 'dark';
     var root = document.documentElement;
     var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     root.classList.toggle('dark', isDark);

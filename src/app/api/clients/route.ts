@@ -16,6 +16,9 @@ export async function GET(req: Request) {
     const search = (searchParams.get("search") || "").trim();
 
     const where: any = {};
+    if (authRes.activeRole === "SALES") {
+      where.createdById = authRes.id;
+    }
     if (search) {
       where.OR = [
         { companyName: { contains: search } },

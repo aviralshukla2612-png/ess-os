@@ -9,6 +9,9 @@ import {
   TrendingUp,
   Search,
   RefreshCw,
+  Download,
+  CreditCard,
+  Ban,
 } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import { BottomSheet } from "@/components/ui/BottomSheet";
@@ -22,8 +25,14 @@ interface InvoiceRow {
   companyName: string;
   projectName: string;
   amount: number;
+  taxRate?: number;
   taxAmount: number;
   grandTotal: number;
+  paidAmount: number;
+  paidAt?: string | null;
+  paymentMethod?: string | null;
+  transactionReference?: string | null;
+  notes?: string | null;
   issueDate: string;
   dueDate: string;
   status: string;
@@ -35,6 +44,8 @@ interface ProjectOption {
   clientName?: string;
 }
 
+const VALID_STATUSES = ["ALL", "UNPAID", "PARTIALLY_PAID", "OVERDUE", "PAID", "CANCELLED"];
+
 export default function FinancePage() {
   const { showToast } = useToast();
   const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
@@ -43,7 +54,15 @@ export default function FinancePage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
-  const [confirmInvoice, setConfirmInvoice] = useState<InvoiceRow | null>(null);
+
+  const [paymentTarget, setPaymentTarget] = useState<InvoiceRow | null>(null);
+  const [paymentForm, setPaymentForm] = useState({
+    paidAmount: "",
+    paymentMethod: "BANK_TRANSFER",
+    transactionReference: "",
+    notes: "",
+  });
+  const [cancelTarget, setCancelTarget] = useState<InvoiceRow | null>(null);
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -74,6 +93,15 @@ export default function FinancePage() {
     invoices: [],
     totalCount: 0,
   });
+
+  // Sync URL ?status= query param on mount (e.g. clicking KPI cards on Overview)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const urlStatus = new URLSearchParams(window.location.search).get("status")?.toUpperCase();
+    if (urlStatus && VALID_STATUSES.includes(urlStatus)) {
+      setStatusFilter(urlStatus);
+    }
+  }, []);
 
   const fetchFinanceData = useCallback(async () => {
     try {
@@ -120,7 +148,7 @@ export default function FinancePage() {
       .then((d) => {
         if (d?.success && Array.isArray(d.data)) {
           setProjects(
-            d.data.map((p: any) => ({
+            d.data.map((p: { id: string; name: string; clientName?: string; client?: { companyName?: string } }) => ({
               id: p.id,
               name: p.name,
               clientName: p.clientName || p.client?.companyName,
@@ -130,6 +158,11 @@ export default function FinancePage() {
       })
       .catch(() => {});
   }, []);
+
+  const baseNum = Math.max(0, Number(formData.amount) || 0);
+  const taxRateNum = Math.max(0, Number(formData.taxRate) || 0);
+  const previewTax = Math.round(((baseNum * taxRateNum) / 100) * 100) / 100;
+  const previewGrandTotal = Math.round((baseNum + previewTax) * 100) / 100;
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -174,22 +207,75 @@ export default function FinancePage() {
     }
   };
 
-  const handleMarkPaid = async (inv: InvoiceRow) => {
+  const openPaymentSheet = (inv: InvoiceRow) => {
+    setPaymentTarget(inv);
+    setPaymentForm({
+      paidAmount: String(inv.grandTotal),
+      paymentMethod: inv.paymentMethod || "BANK_TRANSFER",
+      transactionReference: inv.transactionReference || "",
+      notes: inv.notes || "",
+    });
+  };
+
+  const handleSavePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentTarget || updatingId) return;
+    const paidNum = Number(paymentForm.paidAmount);
+    if (!Number.isFinite(paidNum) || paidNum < 0) {
+      showToast("Enter a valid received amount.", "error");
+      return;
+    }
+
+    setUpdatingId(paymentTarget.id);
+    try {
+      const res = await fetch(apiUrl(`/api/finance/${paymentTarget.id}`), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          paidAmount: paidNum,
+          paymentMethod: paymentForm.paymentMethod || null,
+          transactionReference: paymentForm.transactionReference.trim() || null,
+          notes: paymentForm.notes.trim() || null,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to record payment");
+      }
+      const nextStatus = json.data?.status || "PAID";
+      showToast(
+        nextStatus === "PAID"
+          ? `Invoice ${paymentTarget.invoiceNumber} marked fully paid.`
+          : `Payment updated for ${paymentTarget.invoiceNumber} (${nextStatus.replace("_", " ")}).`,
+        "success"
+      );
+      setPaymentTarget(null);
+      fetchFinanceData();
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Failed to update payment", "error");
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleCancelInvoice = async (inv: InvoiceRow) => {
     setUpdatingId(inv.id);
     try {
       const res = await fetch(apiUrl(`/api/finance/${inv.id}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "PAID" }),
+        body: JSON.stringify({ status: "CANCELLED" }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to update invoice status");
+        throw new Error(json.error || "Failed to cancel invoice");
       }
-      showToast(`Invoice ${inv.invoiceNumber} marked as paid.`, "success");
+      showToast(`Invoice ${inv.invoiceNumber} cancelled and balances updated.`, "info");
+      setCancelTarget(null);
+      setPaymentTarget(null);
       fetchFinanceData();
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : "Failed to mark invoice paid", "error");
+      showToast(err instanceof Error ? err.message : "Failed to cancel invoice", "error");
     } finally {
       setUpdatingId(null);
     }
@@ -199,7 +285,7 @@ export default function FinancePage() {
     <div className="space-y-6 pb-10">
       <PageHeader
         title="Finance & Invoices"
-        description="Project payment milestones, invoice register, and collection tracking."
+        description="Project payment milestones, GST invoice register, receipts, and collection tracking."
         actions={
           <button
             type="button"
@@ -212,11 +298,12 @@ export default function FinancePage() {
         }
       />
 
+      {/* Create Invoice Sheet */}
       <BottomSheet
         isOpen={isInvoiceOpen}
         onClose={() => setIsInvoiceOpen(false)}
         title="Create Milestone Invoice"
-        subtitle="Generate an invoice linked to a client project."
+        subtitle="Generate a GST invoice linked to a client project."
       >
         <form onSubmit={handleCreateInvoice} className="space-y-4 text-xs">
           <div className="space-y-1.5">
@@ -292,6 +379,23 @@ export default function FinancePage() {
             </div>
           </div>
 
+          {baseNum > 0 && (
+            <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1 tabular-nums">
+              <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
+                <span>Subtotal</span>
+                <span>₹{baseNum.toLocaleString("en-IN")}</span>
+              </div>
+              <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
+                <span>GST ({taxRateNum}%)</span>
+                <span>₹{previewTax.toLocaleString("en-IN")}</span>
+              </div>
+              <div className="flex justify-between font-semibold text-sm text-zinc-950 dark:text-zinc-50 pt-1.5 border-t border-zinc-200 dark:border-zinc-800">
+                <span>Grand Total</span>
+                <span>₹{previewGrandTotal.toLocaleString("en-IN")}</span>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
               Notes (Optional)
@@ -299,7 +403,7 @@ export default function FinancePage() {
             <textarea
               value={formData.notes}
               onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              placeholder="Payment schedule or GST notes..."
+              placeholder="Payment schedule, bank details, or GST notes..."
               rows={2}
               className="w-full p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 resize-none"
             />
@@ -315,19 +419,164 @@ export default function FinancePage() {
         </form>
       </BottomSheet>
 
+      {/* Record Payment / Manage Invoice Sheet */}
+      <BottomSheet
+        isOpen={Boolean(paymentTarget)}
+        onClose={() => setPaymentTarget(null)}
+        title={paymentTarget ? `Record Payment — ${paymentTarget.invoiceNumber}` : "Record Payment"}
+        subtitle={
+          paymentTarget
+            ? `${paymentTarget.companyName} · ${paymentTarget.title}`
+            : "Update received amount and payment reference."
+        }
+      >
+        {paymentTarget && (
+          <form onSubmit={handleSavePayment} className="space-y-4 text-xs">
+            <div className="grid grid-cols-3 gap-2.5 p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 tabular-nums">
+              <div>
+                <div className="text-[11px] text-zinc-500">Invoice Total</div>
+                <div className="font-semibold text-sm text-zinc-950 dark:text-zinc-50 mt-0.5">
+                  ₹{Number(paymentTarget.grandTotal || 0).toLocaleString("en-IN")}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-zinc-500">Received So Far</div>
+                <div className="font-semibold text-sm text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  ₹{Number(paymentTarget.paidAmount || 0).toLocaleString("en-IN")}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-zinc-500">Balance Due</div>
+                <div className="font-semibold text-sm text-amber-600 dark:text-amber-400 mt-0.5">
+                  ₹
+                  {Math.max(
+                    0,
+                    Number(paymentTarget.grandTotal || 0) - Number(paymentTarget.paidAmount || 0)
+                  ).toLocaleString("en-IN")}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-zinc-700 dark:text-zinc-300 font-medium">
+                    Total Received (₹)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPaymentForm((f) => ({ ...f, paidAmount: String(paymentTarget.grandTotal) }))
+                    }
+                    className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Full Amount
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  max={paymentTarget.grandTotal}
+                  step="0.01"
+                  value={paymentForm.paidAmount}
+                  onChange={(e) => setPaymentForm({ ...paymentForm, paidAmount: e.target.value })}
+                  className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 tabular-nums outline-none focus:border-blue-600"
+                />
+                <p className="text-[11px] text-zinc-500">
+                  Enter a lower amount to mark as Partially Paid.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+                  Payment Method
+                </label>
+                <select
+                  value={paymentForm.paymentMethod}
+                  onChange={(e) => setPaymentForm({ ...paymentForm, paymentMethod: e.target.value })}
+                  className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600"
+                >
+                  <option value="BANK_TRANSFER">Bank Transfer (NEFT / IMPS)</option>
+                  <option value="UPI">UPI</option>
+                  <option value="RTGS">RTGS</option>
+                  <option value="RAZORPAY">Online Payment Link</option>
+                  <option value="CHEQUE">Cheque</option>
+                  <option value="CASH">Cash</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+                UTR / Transaction Reference
+              </label>
+              <input
+                type="text"
+                value={paymentForm.transactionReference}
+                onChange={(e) =>
+                  setPaymentForm({ ...paymentForm, transactionReference: e.target.value })
+                }
+                placeholder="e.g. UTR412345678901 or UPI reference"
+                className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 font-mono outline-none focus:border-blue-600"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+                Receipt Notes (Optional)
+              </label>
+              <textarea
+                rows={2}
+                value={paymentForm.notes}
+                onChange={(e) => setPaymentForm({ ...paymentForm, notes: e.target.value })}
+                placeholder="Verified in HDFC current account..."
+                className="w-full p-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 resize-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+              {paymentTarget.status !== "CANCELLED" && paymentTarget.status !== "PAID" ? (
+                <button
+                  type="button"
+                  onClick={() => setCancelTarget(paymentTarget)}
+                  className="h-9 px-3 rounded-lg border border-red-200 dark:border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 font-medium text-xs inline-flex items-center gap-1.5"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>Cancel Invoice</span>
+                </button>
+              ) : (
+                <div />
+              )}
+
+              <button
+                type="submit"
+                disabled={updatingId === paymentTarget.id}
+                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium text-xs transition-colors"
+              >
+                {updatingId === paymentTarget.id ? "Saving..." : "Save Payment Record"}
+              </button>
+            </div>
+          </form>
+        )}
+      </BottomSheet>
+
       <ConfirmModal
-        isOpen={Boolean(confirmInvoice)}
-        onClose={() => setConfirmInvoice(null)}
+        isOpen={Boolean(cancelTarget)}
+        onClose={() => setCancelTarget(null)}
         onConfirm={() => {
-          if (confirmInvoice) void handleMarkPaid(confirmInvoice);
+          if (cancelTarget) void handleCancelInvoice(cancelTarget);
         }}
-        title="Confirm Payment Receipt"
+        title="Cancel Invoice"
         message={
-          confirmInvoice
-            ? `Mark invoice ${confirmInvoice.invoiceNumber} (₹${confirmInvoice.grandTotal.toLocaleString("en-IN")}) as paid and update client outstanding balance?`
+          cancelTarget
+            ? `Cancel invoice ${cancelTarget.invoiceNumber} (₹${cancelTarget.grandTotal.toLocaleString(
+                "en-IN"
+              )})? This removes it from the client's outstanding receivable balance.`
             : ""
         }
-        confirmText="Mark as Paid"
+        confirmText="Cancel Invoice"
+        isDestructive
       />
 
       {/* KPI Strip */}
@@ -444,6 +693,7 @@ export default function FinancePage() {
             >
               <option value="ALL">All Statuses</option>
               <option value="UNPAID">Unpaid</option>
+              <option value="PARTIALLY_PAID">Partially Paid</option>
               <option value="OVERDUE">Overdue</option>
               <option value="PAID">Paid</option>
               <option value="CANCELLED">Cancelled</option>
@@ -498,73 +748,115 @@ export default function FinancePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
-                {financeMetrics.invoices.map((inv) => (
-                  <tr
-                    key={inv.id}
-                    className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40 transition-colors"
-                  >
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-zinc-950 dark:text-zinc-50 text-[13px]">
-                        {inv.title}
-                      </div>
-                      <div className="font-mono text-[11px] text-zinc-500 mt-0.5">
-                        {inv.invoiceNumber}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="text-zinc-800 dark:text-zinc-200 font-medium">
-                        {inv.companyName}
-                      </div>
-                      <div className="text-[11px] text-zinc-500">{inv.projectName}</div>
-                    </td>
-                    <td className="px-4 py-3 text-zinc-600 dark:text-zinc-400 tabular-nums whitespace-nowrap">
-                      {new Date(inv.dueDate).toLocaleDateString("en-IN", {
-                        day: "2-digit",
-                        month: "short",
-                        year: "numeric",
-                      })}
-                    </td>
-                    <td className="px-4 py-3 text-right font-semibold text-[13px] tabular-nums text-zinc-950 dark:text-zinc-50 whitespace-nowrap">
-                      ₹{Number(inv.grandTotal || 0).toLocaleString("en-IN")}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
-                          inv.status === "PAID"
-                            ? "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-500/20"
-                            : inv.status === "OVERDUE"
-                            ? "bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-400 border-red-200/80 dark:border-red-500/20"
-                            : "bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-200/80 dark:border-amber-500/20"
-                        }`}
-                      >
+                {financeMetrics.invoices.map((inv) => {
+                  const balanceDue = Math.max(
+                    0,
+                    Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0)
+                  );
+                  return (
+                    <tr
+                      key={inv.id}
+                      className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40 transition-colors"
+                    >
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-zinc-950 dark:text-zinc-50 text-[13px]">
+                          {inv.title}
+                        </div>
+                        <div className="font-mono text-[11px] text-zinc-500 mt-0.5 flex flex-wrap items-center gap-2">
+                          <span>{inv.invoiceNumber}</span>
+                          {inv.transactionReference && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                              Ref: {inv.transactionReference}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-zinc-800 dark:text-zinc-200 font-medium">
+                          {inv.companyName}
+                        </div>
+                        <div className="text-[11px] text-zinc-500">{inv.projectName}</div>
+                      </td>
+                      <td className="px-4 py-3 text-zinc-600 dark:text-zinc-400 tabular-nums whitespace-nowrap">
+                        {new Date(inv.dueDate).toLocaleDateString("en-IN", {
+                          day: "2-digit",
+                          month: "short",
+                          year: "numeric",
+                        })}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
+                        <div className="font-semibold text-[13px] text-zinc-950 dark:text-zinc-50">
+                          ₹{Number(inv.grandTotal || 0).toLocaleString("en-IN")}
+                        </div>
+                        {inv.paidAmount > 0 && inv.status !== "PAID" && inv.status !== "CANCELLED" && (
+                          <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                            Paid ₹{Number(inv.paidAmount).toLocaleString("en-IN")} · Due ₹
+                            {balanceDue.toLocaleString("en-IN")}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
                         <span
-                          className={`w-1.5 h-1.5 rounded-full ${
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
                             inv.status === "PAID"
-                              ? "bg-emerald-500"
+                              ? "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-500/20"
                               : inv.status === "OVERDUE"
-                              ? "bg-red-500"
-                              : "bg-amber-500"
+                              ? "bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-400 border-red-200/80 dark:border-red-500/20"
+                              : inv.status === "PARTIALLY_PAID"
+                              ? "bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-200/80 dark:border-blue-500/20"
+                              : inv.status === "CANCELLED"
+                              ? "bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700"
+                              : "bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-200/80 dark:border-amber-500/20"
                           }`}
-                        />
-                        {inv.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      {inv.status !== "PAID" && inv.status !== "CANCELLED" ? (
-                        <button
-                          type="button"
-                          disabled={updatingId === inv.id}
-                          onClick={() => setConfirmInvoice(inv)}
-                          className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium text-xs transition-colors"
                         >
-                          {updatingId === inv.id ? "Saving..." : "Mark Paid"}
-                        </button>
-                      ) : (
-                        <span className="text-zinc-400">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              inv.status === "PAID"
+                                ? "bg-emerald-500"
+                                : inv.status === "OVERDUE"
+                                ? "bg-red-500"
+                                : inv.status === "PARTIALLY_PAID"
+                                ? "bg-blue-500"
+                                : inv.status === "CANCELLED"
+                                ? "bg-zinc-400"
+                                : "bg-amber-500"
+                            }`}
+                          />
+                          {inv.status.replace("_", " ")}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <a
+                            href={apiUrl(`/api/finance/${inv.id}/pdf`)}
+                            download={`${inv.invoiceNumber}.pdf`}
+                            className="h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-medium text-xs inline-flex items-center gap-1 transition-colors"
+                            title="Download GST Tax Invoice PDF"
+                          >
+                            <Download className="w-3 h-3 text-zinc-500" />
+                            <span>PDF</span>
+                          </a>
+
+                          {inv.status !== "CANCELLED" && (
+                            <button
+                              type="button"
+                              disabled={updatingId === inv.id}
+                              onClick={() => openPaymentSheet(inv)}
+                              className={`h-7 px-2.5 rounded-md font-medium text-xs transition-colors inline-flex items-center gap-1 ${
+                                inv.status === "PAID"
+                                  ? "border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                                  : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                              }`}
+                            >
+                              <CreditCard className="w-3 h-3" />
+                              <span>{inv.status === "PAID" ? "Receipt" : "Record Payment"}</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

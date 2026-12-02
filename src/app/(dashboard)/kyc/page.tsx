@@ -292,8 +292,8 @@ export default function KycPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      showToast("Image size must be less than 10MB", "error");
+    if (file.size > 5 * 1024 * 1024) {
+      showToast("File size must be less than 5MB", "error");
       return;
     }
 
@@ -438,7 +438,7 @@ export default function KycPage() {
   const isNotSubmitted = kyc.status === "NOT_SUBMITTED";
 
   return (
-    <div className="space-y-8 pb-16 max-w-6xl mx-auto">
+    <div className="space-y-6 pb-16 w-full">
       <PageHeader
         title="Personal Details & KYC Verification"
         description="Upload and manage your Aadhaar, PAN, identity portrait, and bank verification documents."

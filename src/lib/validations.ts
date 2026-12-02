@@ -35,7 +35,6 @@ export const optionalDateSchema = z
 export const LEAD_STAGES = [
   "NEW",
   "CONTACTED",
-  "MEETING",
   "REQUIREMENTS",
   "PROPOSAL",
   "NEGOTIATION",
@@ -44,6 +43,74 @@ export const LEAD_STAGES = [
 ] as const;
 
 export const LEAD_PRIORITIES = ["HOT", "HIGH", "MEDIUM", "LOW"] as const;
+
+export const LEAD_SOURCES = [
+  "WEBSITE",
+  "WHATSAPP",
+  "REFERRAL",
+  "META_ADS",
+  "GOOGLE_ADS",
+  "LINKEDIN",
+  "COLD_CALL",
+  "OTHER",
+] as const;
+
+export const STAGE_WEIGHTS: Record<string, number> = {
+  NEW: 0.1,
+  CONTACTED: 0.2,
+  REQUIREMENTS: 0.35,
+  PROPOSAL: 0.55,
+  NEGOTIATION: 0.75,
+  WON: 1.0,
+  LOST: 0,
+};
+
+const LEGACY_STAGE_MAP: Record<string, (typeof LEAD_STAGES)[number]> = {
+  NEW: "NEW",
+  NEW_LEAD: "NEW",
+  CONTACTED: "CONTACTED",
+  FOLLOWUP: "CONTACTED",
+  FOLLOW_UP: "CONTACTED",
+  REQUIREMENTS: "REQUIREMENTS",
+  MEETING: "REQUIREMENTS",
+  QUALIFIED: "REQUIREMENTS",
+  DISCOVERY: "REQUIREMENTS",
+  DEMO: "REQUIREMENTS",
+  PROPOSAL: "PROPOSAL",
+  PROPOSAL_SENT: "PROPOSAL",
+  QUOTED: "PROPOSAL",
+  NEGOTIATION: "NEGOTIATION",
+  WON: "WON",
+  CLOSED_WON: "WON",
+  CONVERTED: "WON",
+  LOST: "LOST",
+  CLOSED_LOST: "LOST",
+};
+
+export function normalizeLeadStage(raw?: string | null): (typeof LEAD_STAGES)[number] {
+  const key = String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  return LEGACY_STAGE_MAP[key] || "NEW";
+}
+
+export function getStageQueryValues(stage: string): string[] {
+  const canonical = normalizeLeadStage(stage);
+  return Object.entries(LEGACY_STAGE_MAP)
+    .filter(([, target]) => target === canonical)
+    .map(([raw]) => raw);
+}
+
+export const LOST_REASONS = [
+  "Pricing / Budget",
+  "Chose Competitor",
+  "No Response",
+  "Timing / Postponed",
+  "Out of Scope",
+  "Duplicate / Invalid",
+  "Other",
+] as const;
 
 export const leadSchema = z.object({
   contactPerson: z.string().trim().min(2, "Contact person is required").max(120),
@@ -54,6 +121,14 @@ export const leadSchema = z.object({
     .refine((v) => v.replace(/\D/g, "").length >= 10 && v.replace(/\D/g, "").length <= 15, {
       message: "Phone number must contain 10 to 15 digits",
     }),
+  whatsapp: z
+    .string()
+    .trim()
+    .refine((v) => !v || (v.replace(/\D/g, "").length >= 10 && v.replace(/\D/g, "").length <= 15), {
+      message: "WhatsApp number must contain 10 to 15 digits",
+    })
+    .optional()
+    .nullable(),
   email: z
     .string()
     .trim()
@@ -61,6 +136,7 @@ export const leadSchema = z.object({
     .toLowerCase()
     .optional()
     .or(z.literal("")),
+  source: z.enum(LEAD_SOURCES).default("WEBSITE"),
   projectScope: z.string().trim().min(2, "Interested service / scope is required").max(500),
   leadValue: finiteNonNegativeNumber.default(0),
   expectedRevenue: finiteNonNegativeNumber.default(0),
@@ -69,6 +145,8 @@ export const leadSchema = z.object({
   gstNo: z.string().trim().max(30).optional().nullable(),
   remarks: z.string().trim().max(2000).optional().nullable(),
   nextFollowupAt: optionalDateSchema.optional(),
+  assignedSalespersonId: z.string().trim().optional().nullable(),
+  allowDuplicate: z.boolean().optional(),
 });
 
 export const leadUpdateSchema = z.object({
@@ -89,7 +167,16 @@ export const leadUpdateSchema = z.object({
       message: "Mobile number must contain 10 to 15 digits",
     })
     .optional(),
+  whatsapp: z
+    .string()
+    .trim()
+    .refine((v) => !v || (v.replace(/\D/g, "").length >= 10 && v.replace(/\D/g, "").length <= 15), {
+      message: "WhatsApp number must contain 10 to 15 digits",
+    })
+    .optional()
+    .nullable(),
   email: z.string().trim().email().toLowerCase().optional().or(z.literal("")),
+  source: z.enum(LEAD_SOURCES).optional(),
   projectScope: z.string().trim().min(2).max(500).optional(),
   interestedService: z.string().trim().min(2).max(500).optional(),
   leadValue: optionalFiniteNonNegativeNumber,
@@ -104,6 +191,31 @@ export const leadUpdateSchema = z.object({
   remarks: z.string().trim().max(2000).optional().nullable(),
   lostReason: z.string().trim().max(500).optional().nullable(),
   nextFollowupAt: optionalDateSchema.optional(),
+  assignedSalespersonId: z.string().trim().optional().nullable(),
+});
+
+export const leadImportRowSchema = z.object({
+  clientName: z.string().trim().min(2, "Company name required").max(160),
+  contactPerson: z.string().trim().min(2, "Contact person required").max(120),
+  phone: z
+    .string()
+    .trim()
+    .refine((v) => v.replace(/\D/g, "").length >= 10 && v.replace(/\D/g, "").length <= 15, {
+      message: "Phone must have 10–15 digits",
+    }),
+  whatsapp: z.string().trim().max(20).optional().nullable(),
+  email: z.string().trim().email("Invalid email").toLowerCase().optional().or(z.literal("")),
+  source: z.enum(LEAD_SOURCES).default("OTHER"),
+  projectScope: z.string().trim().min(2).max(500).default("General inquiry"),
+  leadValue: finiteNonNegativeNumber.default(0),
+  leadPriority: z.enum(LEAD_PRIORITIES).default("MEDIUM"),
+  gstNo: z.string().trim().max(30).optional().nullable(),
+  remarks: z.string().trim().max(2000).optional().nullable(),
+});
+
+export const leadImportPayloadSchema = z.object({
+  leads: z.array(z.record(z.string(), z.unknown())).min(1, "At least one lead row is required").max(500, "Maximum 500 leads per import"),
+  assignedSalespersonId: z.string().trim().optional().nullable(),
 });
 
 export const clientSchema = z.object({

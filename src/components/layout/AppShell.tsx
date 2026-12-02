@@ -12,7 +12,7 @@ import { TimeReminders } from "@/components/ui/TimeReminders";
 import { NotificationListener } from "@/components/ui/NotificationListener";
 import { KycReminderPopup } from "@/components/ui/KycReminderPopup";
 import { AttendanceAiAssistant } from "@/components/attendance/AttendanceAiAssistant";
-import { BASE_PATH } from "@/lib/config";
+import { BASE_PATH, apiUrl } from "@/lib/config";
 
 const ROLE_LABELS: Record<string, string> = {
   OWNER: "Company Owner",
@@ -70,12 +70,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           role: currentRole,
           designation: ROLE_LABELS[currentRole] || "Team Member",
           employeeId: session?.user?.employeeId || undefined,
+          permissions: (session?.user?.permissions as string[]) || [],
           icon: null,
         }}
         onOpenSearch={() => setIsSearchOpen(true)}
         onOpenAiAssistant={isPrivileged ? () => setIsAiAssistantOpen((prev) => !prev) : undefined}
         onToggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-        onLogout={() => signOut({ callbackUrl: `${BASE_PATH}/login` })}
+        onLogout={async () => {
+          try {
+            const savedFcm = typeof window !== "undefined" ? localStorage.getItem("ess_fcm_token") : null;
+            if (savedFcm) {
+              await fetch(apiUrl("/api/users/fcm-token"), {
+                method: "DELETE",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ token: savedFcm }),
+              }).catch(() => {});
+              localStorage.removeItem("ess_fcm_token");
+            }
+          } catch {
+            // non-fatal
+          }
+          signOut({ callbackUrl: `${BASE_PATH}/login` });
+        }}
       />
 
       {/* Global Search Modal */}
@@ -98,7 +114,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           onCloseMobile={() => setIsMobileMenuOpen(false)}
         />
 
-        <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-8 max-w-[1400px] mx-auto w-full pb-10">
+        <main className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 lg:px-6 w-full pb-10">
           {children}
         </main>
       </div>

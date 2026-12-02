@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
-import { leadUpdateSchema } from "@/lib/validations";
+import { leadUpdateSchema, normalizeLeadStage } from "@/lib/validations";
 import { logActivityEvent } from "@/lib/events";
+import { createAndSendNotification } from "@/lib/notifications";
 
 export async function GET(
   req: Request,
@@ -12,6 +13,7 @@ export async function GET(
   if (authRes instanceof NextResponse) return authRes;
 
   try {
+    const isManager = authRes.activeRole !== "SALES";
     const { id } = await context.params;
     const lead = await prisma.lead.findFirst({
       where: { OR: [{ id }, { leadNumber: id }] },
@@ -21,6 +23,10 @@ export async function GET(
           orderBy: { scheduledAt: "desc" },
         },
         activities: { orderBy: { createdAt: "desc" } },
+        quotes: {
+          include: { createdBy: { select: { id: true, name: true } } },
+          orderBy: { createdAt: "desc" },
+        },
         assignedSalesperson: { select: { id: true, name: true, email: true } },
         createdBy: { select: { id: true, name: true } },
       },
@@ -37,6 +43,14 @@ export async function GET(
     ) {
       return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
+
+    const salesReps = isManager
+      ? await prisma.user.findMany({
+        where: { isActive: true, activeRole: { in: ["OWNER", "SALES", "SUB_ADMIN"] } },
+        select: { id: true, name: true, designation: true },
+        orderBy: { name: "asc" },
+      })
+      : [];
 
     const effectiveGstNo = lead.description?.startsWith("GST: ")
       ? lead.description.replace("GST: ", "")
@@ -63,15 +77,35 @@ export async function GET(
         ...lead,
         clientName: lead.companyName || lead.contactPerson,
         phone: lead.mobile,
-        stage: lead.status,
+        whatsapp: lead.whatsapp || "",
+        source: lead.source || "WEBSITE",
+        stage: normalizeLeadStage(lead.status),
+        status: normalizeLeadStage(lead.status),
         leadValue: lead.estimatedBudget,
         expectedRevenue: lead.expectedValue,
         projectScope: lead.interestedService,
         leadPriority: lead.priority,
         remarks: lead.remarks || "",
+        lostReason: lead.lostReason || null,
+        convertedClientId: lead.convertedClientId || null,
         gstNo: effectiveGstNo,
+        assignedSalespersonId: lead.assignedSalespersonId || null,
         assignedSales: lead.assignedSalesperson?.name || lead.createdBy?.name || "Unassigned",
+        salesReps,
         notes,
+        quotes: lead.quotes.map((q) => ({
+          id: q.id,
+          quoteNumber: q.quoteNumber,
+          title: q.title,
+          subtotal: q.subtotal,
+          taxRate: q.taxRate,
+          taxAmount: q.taxAmount,
+          grandTotal: q.grandTotal,
+          status: q.status,
+          validUntil: q.validUntil ? q.validUntil.toISOString() : null,
+          createdBy: q.createdBy?.name || "Sales",
+          createdAt: q.createdAt.toISOString(),
+        })),
         callHistory: lead.followups.map((f) => ({
           id: f.id,
           caller: f.salesperson?.name || "Sales",
@@ -100,7 +134,7 @@ export async function PATCH(
     const { id } = await context.params;
     const existing = await prisma.lead.findFirst({
       where: { OR: [{ id }, { leadNumber: id }] },
-      include: { assignedSalesperson: { select: { name: true } } },
+      include: { assignedSalesperson: { select: { id: true, name: true } } },
     });
 
     if (!existing) {
@@ -127,8 +161,12 @@ export async function PATCH(
     const body = parsed.data;
     const updateData: Record<string, any> = {};
 
-    if (body.stage !== undefined || body.status !== undefined) {
-      updateData.status = body.stage || body.status;
+    const nextStage = body.stage || body.status;
+    if (nextStage !== undefined) {
+      updateData.status = nextStage;
+      if (nextStage !== "LOST" && existing.status === "LOST") {
+        updateData.lostReason = null;
+      }
     }
     if (body.leadPriority !== undefined || body.priority !== undefined) {
       updateData.priority = body.leadPriority || body.priority;
@@ -140,7 +178,9 @@ export async function PATCH(
     if (body.phone !== undefined || body.mobile !== undefined) {
       updateData.mobile = body.phone ?? body.mobile;
     }
+    if (body.whatsapp !== undefined) updateData.whatsapp = body.whatsapp || null;
     if (body.email !== undefined) updateData.email = body.email || null;
+    if (body.source !== undefined) updateData.source = body.source;
     if (body.projectScope !== undefined || body.interestedService !== undefined) {
       updateData.interestedService = body.projectScope ?? body.interestedService;
     }
@@ -154,36 +194,92 @@ export async function PATCH(
       updateData.description = body.gstNo ? `GST: ${body.gstNo}` : null;
     }
     if (body.remarks !== undefined) updateData.remarks = body.remarks;
-    if (body.lostReason !== undefined) updateData.lostReason = body.lostReason;
+    if (body.lostReason !== undefined) updateData.lostReason = body.lostReason || null;
     if (body.nextFollowupAt !== undefined) updateData.nextFollowupAt = body.nextFollowupAt;
+
+    let reassignedToName: string | null = null;
+    if (
+      authRes.activeRole !== "SALES" &&
+      body.assignedSalespersonId !== undefined &&
+      body.assignedSalespersonId !== existing.assignedSalespersonId
+    ) {
+      if (body.assignedSalespersonId) {
+        const rep = await prisma.user.findFirst({
+          where: { id: body.assignedSalespersonId, isActive: true },
+          select: { id: true, name: true },
+        });
+        if (!rep) {
+          return NextResponse.json(
+            { success: false, error: "Selected salesperson was not found" },
+            { status: 400 }
+          );
+        }
+        updateData.assignedSalespersonId = rep.id;
+        reassignedToName = rep.name;
+      } else {
+        updateData.assignedSalespersonId = null;
+      }
+    }
 
     const lead = await prisma.lead.update({
       where: { id: existing.id },
       data: updateData,
-      include: { assignedSalesperson: { select: { name: true } } },
+      include: { assignedSalesperson: { select: { id: true, name: true } } },
     });
+
+    const summaryParts: string[] = [];
+    if (nextStage && nextStage !== existing.status) {
+      summaryParts.push(
+        nextStage === "LOST" && lead.lostReason
+          ? `Moved from ${existing.status} to LOST (${lead.lostReason})`
+          : `Moved stage from ${existing.status} to ${nextStage}`
+      );
+    }
+    if (reassignedToName) {
+      summaryParts.push(`Reassigned to ${reassignedToName}`);
+    }
+    const activityText =
+      summaryParts.length > 0
+        ? summaryParts.join(" · ")
+        : `Updated lead fields (${Object.keys(updateData).join(", ")})`;
 
     await prisma.leadActivity
       .create({
         data: {
           leadId: existing.id,
           actorId: authRes.id,
-          action: "LEAD_UPDATED",
+          action: reassignedToName ? "LEAD_REASSIGNED" : "LEAD_UPDATED",
           detailsJson: JSON.stringify({
+            text: activityText,
             updatedFields: Object.keys(updateData),
             author: authRes.name,
             stage: lead.status,
           }),
         },
       })
-      .catch(() => {});
+      .catch(() => { });
+
+    if (reassignedToName && lead.assignedSalespersonId && lead.assignedSalespersonId !== authRes.id) {
+      createAndSendNotification({
+        recipientId: lead.assignedSalespersonId,
+        title: `Lead Assigned: ${lead.companyName || lead.contactPerson}`,
+        message: `${authRes.name} reassigned ${lead.leadNumber} to you.`,
+        linkUrl: `/leads/${lead.id}`,
+        type: "LEAD_CREATED",
+        urgency: "MEDIUM",
+      }).catch(() => { });
+    }
 
     await logActivityEvent({
       eventType: "LEAD_UPDATED",
       actorId: authRes.id,
       entityType: "LEAD",
       entityId: lead.id,
-      metadata: { leadNumber: lead.leadNumber, stage: lead.status },
+      metadata: {
+        leadNumber: lead.leadNumber,
+        stage: lead.status,
+        lostReason: lead.lostReason || undefined,
+      },
     });
 
     const effectiveGstNo = lead.description?.startsWith("GST: ")
@@ -199,15 +295,22 @@ export async function PATCH(
         contactPerson: lead.contactPerson,
         email: lead.email || "",
         phone: lead.mobile,
-        stage: lead.status,
+        whatsapp: lead.whatsapp || "",
+        source: lead.source || "WEBSITE",
+        stage: normalizeLeadStage(lead.status),
+        status: normalizeLeadStage(lead.status),
         leadValue: lead.estimatedBudget,
         expectedRevenue: lead.expectedValue,
         projectScope: lead.interestedService,
+        assignedSalespersonId: lead.assignedSalespersonId || null,
         assignedSales: lead.assignedSalesperson?.name || "Unassigned",
         gstNo: effectiveGstNo,
         remarks: lead.remarks || "",
+        lostReason: lead.lostReason || null,
+        convertedClientId: lead.convertedClientId || null,
         nextFollowupDate: lead.nextFollowupAt ? lead.nextFollowupAt.toISOString() : null,
         leadPriority: lead.priority,
+        updatedAt: lead.updatedAt.toISOString(),
       },
     });
   } catch (error) {
@@ -223,26 +326,26 @@ export async function DELETE(
   const authRes = await requireRole(["OWNER", "SALES"], "leads");
   if (authRes instanceof NextResponse) return authRes;
 
+  // Hard delete restricted strictly to Organization OWNER to protect audit history & follow-ups
+  if (authRes.activeRole !== "OWNER") {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Forbidden: Only the Organization Owner can permanently delete leads. Mark the lead as LOST with a reason instead.",
+      },
+      { status: 403 }
+    );
+  }
+
   try {
     const { id } = await context.params;
     const existing = await prisma.lead.findFirst({
       where: { OR: [{ id }, { leadNumber: id }] },
-      select: { id: true, leadNumber: true, createdById: true, assignedSalespersonId: true },
+      select: { id: true, leadNumber: true },
     });
 
     if (!existing) {
       return NextResponse.json({ success: false, error: "Lead not found" }, { status: 404 });
-    }
-
-    if (
-      authRes.activeRole === "SALES" &&
-      existing.createdById !== authRes.id &&
-      existing.assignedSalespersonId !== authRes.id
-    ) {
-      return NextResponse.json(
-        { success: false, error: "Forbidden: You can only delete leads assigned to or created by you" },
-        { status: 403 }
-      );
     }
 
     await prisma.lead.delete({ where: { id: existing.id } });

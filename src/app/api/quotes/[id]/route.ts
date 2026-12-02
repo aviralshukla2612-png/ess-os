@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
-import { quoteUpdateSchema } from "@/lib/validations";
+import { quoteUpdateSchema, normalizeLeadStage } from "@/lib/validations";
 import { logActivityEvent } from "@/lib/events";
+
+const EARLY_LEAD_STAGES = ["NEW", "CONTACTED", "REQUIREMENTS"];
 
 export async function PATCH(
   req: Request,
@@ -22,13 +24,26 @@ export async function PATCH(
       );
     }
 
-    const existing = await prisma.quote.findUnique({ where: { id } });
+    const existing = await prisma.quote.findUnique({
+      where: { id },
+      include: {
+        lead: { select: { assignedSalespersonId: true, createdById: true } },
+        client: { select: { createdById: true } },
+      },
+    });
     if (!existing) {
       return NextResponse.json({ success: false, error: "Quote not found" }, { status: 404 });
     }
 
-    if (authRes.activeRole === "SALES" && existing.createdById !== authRes.id) {
-      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    if (authRes.activeRole === "SALES") {
+      const ownsQuote =
+        existing.createdById === authRes.id ||
+        existing.lead?.assignedSalespersonId === authRes.id ||
+        existing.lead?.createdById === authRes.id ||
+        existing.client?.createdById === authRes.id;
+      if (!ownsQuote) {
+        return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+      }
     }
 
     const updateData: Record<string, any> = {};
@@ -59,6 +74,58 @@ export async function PATCH(
       data: updateData,
     });
 
+    // Closed-loop Quote <-> Lead automation
+    if (existing.leadId && body.status && body.status !== existing.status) {
+      const linkedLead = await prisma.lead.findUnique({
+        where: { id: existing.leadId },
+        select: { id: true, status: true },
+      });
+      if (linkedLead) {
+        if (body.status === "SENT") {
+          if (EARLY_LEAD_STAGES.includes(normalizeLeadStage(linkedLead.status))) {
+            await prisma.lead.update({
+              where: { id: linkedLead.id },
+              data: { status: "PROPOSAL" },
+            });
+          }
+          await prisma.leadActivity
+            .create({
+              data: {
+                leadId: linkedLead.id,
+                actorId: authRes.id,
+                action: "QUOTE_SENT",
+                detailsJson: JSON.stringify({
+                  text: `Proposal ${updated.quoteNumber} marked SENT (₹${updated.grandTotal.toLocaleString("en-IN")})`,
+                  author: authRes.name,
+                }),
+              },
+            })
+            .catch(() => { });
+        } else if (body.status === "ACCEPTED") {
+          await prisma.lead.update({
+            where: { id: linkedLead.id },
+            data: {
+              expectedValue: updated.grandTotal,
+              status: linkedLead.status === "LOST" ? "NEGOTIATION" : linkedLead.status,
+            },
+          });
+          await prisma.leadActivity
+            .create({
+              data: {
+                leadId: linkedLead.id,
+                actorId: authRes.id,
+                action: "QUOTE_ACCEPTED",
+                detailsJson: JSON.stringify({
+                  text: `Proposal ${updated.quoteNumber} ACCEPTED — Expected deal value synced to ₹${updated.grandTotal.toLocaleString("en-IN")}`,
+                  author: authRes.name,
+                }),
+              },
+            })
+            .catch(() => { });
+        }
+      }
+    }
+
     await logActivityEvent({
       eventType: "QUOTE_UPDATED",
       actorId: authRes.id,
@@ -88,8 +155,19 @@ export async function DELETE(
       return NextResponse.json({ success: false, error: "Quote not found" }, { status: 404 });
     }
 
-    if (authRes.activeRole === "SALES" && existing.createdById !== authRes.id) {
-      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    if (authRes.activeRole === "SALES") {
+      if (existing.createdById !== authRes.id) {
+        return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+      }
+      if (existing.status !== "DRAFT") {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Forbidden: Only the Organization Owner can delete sent or accepted proposals.",
+          },
+          { status: 403 }
+        );
+      }
     }
 
     await prisma.quote.delete({ where: { id: existing.id } });

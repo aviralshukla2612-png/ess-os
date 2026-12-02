@@ -16,7 +16,7 @@ export async function GET(
     const client = await prisma.client.findFirst({
       where: { OR: [{ id }, { clientNumber: id }] },
       include: {
-        contacts: true,
+        contacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }] },
         projects: {
           include: {
             memberships: {
@@ -26,11 +26,19 @@ export async function GET(
           },
           orderBy: { createdAt: "desc" },
         },
-        invoices: { orderBy: { issueDate: "desc" } },
+        invoices: {
+          include: { project: { select: { id: true, name: true } } },
+          orderBy: { issueDate: "desc" },
+        },
+        quotes: {
+          orderBy: { createdAt: "desc" },
+          take: 30,
+        },
         portalTokens: {
           where: { isActive: true, expiresAt: { gt: new Date() } },
+          include: { project: { select: { id: true, name: true, projectNumber: true } } },
           orderBy: { createdAt: "desc" },
-          take: 5,
+          take: 15,
         },
         clientNotes: {
           include: { author: { select: { id: true, name: true } } },
@@ -42,6 +50,13 @@ export async function GET(
 
     if (!client) {
       return NextResponse.json({ success: false, error: "Client not found" }, { status: 404 });
+    }
+
+    if (authRes.activeRole === "SALES" && client.createdById !== authRes.id) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You can only view clients assigned to your territory" },
+        { status: 403 }
+      );
     }
 
     return NextResponse.json({ success: true, data: client });
@@ -75,6 +90,13 @@ export async function PATCH(
     });
     if (!existing) {
       return NextResponse.json({ success: false, error: "Client not found" }, { status: 404 });
+    }
+
+    if (authRes.activeRole === "SALES" && existing.createdById !== authRes.id) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You can only edit clients you created" },
+        { status: 403 }
+      );
     }
 
     const data = { ...parsed.data };

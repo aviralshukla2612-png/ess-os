@@ -31,24 +31,74 @@ export async function GET(
     const project = await prisma.project.findFirst({
       where: { OR: [{ id }, { projectNumber: id }] },
       include: {
-        client: { select: { id: true, companyName: true } },
-        invoices: { select: { grandTotal: true, status: true, dueDate: true } },
+        client: {
+          select: {
+            id: true,
+            companyName: true,
+            createdById: true,
+            email: true,
+            phone: true,
+          },
+        },
+        invoices: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            grandTotal: true,
+            paidAmount: true,
+            status: true,
+            dueDate: true,
+            issueDate: true,
+            transactionReference: true,
+          },
+          orderBy: { issueDate: "desc" },
+        },
         portalTokens: {
-          where: { isActive: true, expiresAt: { gt: new Date() } },
           orderBy: { createdAt: "desc" },
-          take: 1,
+          take: 10,
+        },
+        stages: {
+          include: {
+            checklists: { orderBy: { createdAt: "asc" } },
+          },
+          orderBy: { orderIndex: "asc" },
         },
         tasks: {
           include: { assignedTo: { select: { id: true, name: true } } },
           orderBy: { createdAt: "desc" },
         },
         documents: {
-          include: { updatedBy: { select: { name: true } } },
+          include: {
+            updatedBy: { select: { name: true } },
+            versions: {
+              include: { updatedBy: { select: { name: true } } },
+              orderBy: { version: "desc" },
+            },
+          },
           orderBy: { updatedAt: "desc" },
         },
         changeRequests: { orderBy: { createdAt: "desc" } },
+        discussions: {
+          include: {
+            createdBy: { select: { id: true, name: true } },
+            clientContact: { select: { id: true, name: true, designation: true } },
+          },
+          orderBy: { date: "desc" },
+        },
+        paymentMilestones: { orderBy: { dueDate: "asc" } },
+        approvals: { orderBy: { createdAt: "desc" }, take: 50 },
         clientUpdates: {
-          include: { author: { select: { id: true, name: true } } },
+          include: {
+            author: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                designation: true,
+                avatarUrl: true,
+              },
+            },
+          },
           orderBy: { createdAt: "desc" },
           take: 50,
         },
@@ -71,11 +121,15 @@ export async function GET(
     }
 
     const memberships = project.memberships || [];
-    const canManageProjects =
+    const isAdminProjectManager =
       authRes.activeRole === "OWNER" ||
-      authRes.activeRole === "SALES" ||
       hasSubAdminModule(authRes, "projects") ||
       hasSubAdminModule(authRes, "overview");
+
+    // Strict Sales territory isolation: SALES can only access projects belonging to clients they created
+    const isOwnSalesClient =
+      authRes.activeRole === "SALES" &&
+      (project.client?.createdById === authRes.id || project.createdById === authRes.id);
 
     const isAssigned = memberships.some(
       (m) =>
@@ -83,21 +137,31 @@ export async function GET(
         (m.employeeId === authRes.employeeId || m.employee?.userId === authRes.id)
     );
 
-    if (!canManageProjects && !isAssigned) {
+    const isAssignedTM = memberships.some(
+      (m) =>
+        m.isActive &&
+        (m.employeeId === authRes.employeeId || m.employee?.userId === authRes.id) &&
+        (m.roleInProject === "TM" || m.roleInProject === "Tech Lead")
+    );
+
+    if (!isAdminProjectManager && !isOwnSalesClient && !isAssigned) {
       return NextResponse.json(
         { success: false, error: "Forbidden: You are not assigned to this project workspace" },
         { status: 403 }
       );
     }
 
-    const hideFinancials = !canManageProjects;
+    const canViewFinancials = isAdminProjectManager || isOwnSalesClient;
     const now = new Date();
     const paidValue = project.invoices
       .filter((i) => i.status === "PAID")
       .reduce((s, i) => s + (i.grandTotal || 0), 0);
+    const partialPaidValue = project.invoices
+      .filter((i) => i.status !== "PAID" && i.status !== "CANCELLED")
+      .reduce((s, i) => s + (i.paidAmount || 0), 0);
     const overdueValue = project.invoices
       .filter((i) => i.status === "OVERDUE" || (i.status === "UNPAID" && new Date(i.dueDate) < now))
-      .reduce((s, i) => s + (i.grandTotal || 0), 0);
+      .reduce((s, i) => s + Math.max(0, (i.grandTotal || 0) - (i.paidAmount || 0)), 0);
 
     const tmMembership = memberships.find(
       (m) => (m.roleInProject === "TM" || m.roleInProject === "Tech Lead") && m.isActive
@@ -107,7 +171,15 @@ export async function GET(
     const calculatedProgress =
       activeTasks.length > 0
         ? Math.round((completedTasks.length / activeTasks.length) * 100)
+        : project.stages.length > 0
+        ? Math.round(
+            project.stages.reduce((s, st) => s + (st.progressPercentage || 0), 0) / project.stages.length
+          )
         : project.progressPercentage || 0;
+
+    const activePortalToken = project.portalTokens.find(
+      (t) => t.isActive && new Date(t.expiresAt) > now
+    );
 
     return NextResponse.json({
       success: true,
@@ -115,9 +187,26 @@ export async function GET(
         id: project.id,
         projectCode: project.projectNumber || project.id,
         name: project.name || "Untitled Project",
+        description: project.description || "",
+        scopeText: project.scopeText || "",
         clientId: project.clientId,
         clientName: project.client ? project.client.companyName : "Client Account",
-        portalToken: project.portalTokens[0]?.token || null,
+        clientEmail: project.client?.email || "",
+        canManageGovernance: isAdminProjectManager || isAssignedTM,
+        canManageFinancials: canViewFinancials,
+        portalToken: activePortalToken?.token || null,
+        portalTokens: canViewFinancials
+          ? project.portalTokens.map((t) => ({
+              id: t.id,
+              token: t.token,
+              label: t.label,
+              isActive: t.isActive,
+              expiresAt: t.expiresAt,
+              lastAccessedAt: t.lastAccessedAt,
+              accessCount: t.accessCount,
+              createdAt: t.createdAt,
+            }))
+          : [],
         tmId: tmMembership?.employee?.id || "UNASSIGNED",
         tmName: tmMembership?.employee?.user?.name
           ? `${tmMembership.employee.user.name} (Tech Lead)`
@@ -127,15 +216,35 @@ export async function GET(
         status: project.status || "PLANNING",
         priority: project.priority || "MEDIUM",
         health: project.priority === "URGENT" || project.priority === "HIGH" ? "AT_RISK" : "ON_TRACK",
-        contractValue: hideFinancials ? null : project.contractValue || 0,
-        paidValue: hideFinancials ? null : Math.round(paidValue * 100) / 100,
-        overdueValue: hideFinancials ? null : Math.round(overdueValue * 100) / 100,
+        contractValue: canViewFinancials ? project.contractValue || 0 : null,
+        paidValue: canViewFinancials ? Math.round((paidValue + partialPaidValue) * 100) / 100 : null,
+        overdueValue: canViewFinancials ? Math.round(overdueValue * 100) / 100 : null,
         deadline: safeFormatDate(project.targetDeadline, "TBD"),
         targetDeadline: project.targetDeadline,
         stagingUrl: project.stagingUrl || null,
         liveUrl: project.liveUrl || null,
         designUrl: project.designUrl || null,
         scopeItems: project.scopeText ? project.scopeText.split("\n").filter(Boolean) : [],
+        stages: project.stages.map((st) => ({
+          id: st.id,
+          name: st.name,
+          orderIndex: st.orderIndex,
+          weight: st.weight,
+          progressPercentage: st.progressPercentage,
+          status: st.status,
+          requiresClientSignOff: st.requiresClientSignOff,
+          signOffStatus: st.signOffStatus,
+          signedOffByName: st.signedOffByName,
+          signedOffAt: st.signedOffAt,
+          clientFeedback: st.clientFeedback,
+          checklists: st.checklists.map((c) => ({
+            id: c.id,
+            title: c.title,
+            status: c.status,
+            notes: c.notes,
+            required: c.required,
+          })),
+        })),
         teamMembers: memberships.map((m) => ({
           id: m.id,
           membershipId: m.id,
@@ -145,7 +254,7 @@ export async function GET(
           role: m.roleInProject || "Member",
           active: m.isActive,
           assignedDate: safeFormatDate(m.assignedAt, "Recently"),
-          compensationAmount: hideFinancials ? null : m.compensationAmount,
+          compensationAmount: canViewFinancials ? m.compensationAmount : null,
         })),
         removalHistory: memberships
           .filter((m) => !m.isActive)
@@ -158,7 +267,7 @@ export async function GET(
             removedDate: safeFormatDate(m.removedAt, "Recently"),
             reason: m.removalReason || "Reassigned",
           })),
-        tasks: (hideFinancials
+        tasks: (!canViewFinancials
           ? project.tasks.filter((t) => t.assignedToId === authRes.id || !t.assignedToId)
           : project.tasks
         ).map((t) => ({
@@ -177,24 +286,118 @@ export async function GET(
         livingDocs: project.documents.map((d) => ({
           id: d.id,
           title: d.title || "Document",
+          category: d.category || "GENERAL",
           version: `v${d.version || 1}.0`,
+          versionNumber: d.version || 1,
+          visibility: d.visibility || "INTERNAL",
+          approvalStatus: d.approvalStatus || "DRAFT",
+          approvedByName: d.approvedByName || null,
+          approvedAt: d.approvedAt || null,
+          lockedVersion: d.lockedVersion || null,
           lastUpdated: safeFormatDate(d.updatedAt, "Recently"),
           author: d.updatedBy?.name || "Team Member",
           content: d.content || "",
+          versions: d.versions.map((v) => ({
+            id: v.id,
+            version: v.version,
+            content: v.content,
+            changeReason: v.changeReason,
+            updatedBy: v.updatedBy?.name || "Team Member",
+            createdAt: v.createdAt,
+          })),
         })),
         changeRequests: project.changeRequests.map((cr) => ({
-          id: cr.requestNumber || cr.id,
+          id: cr.id,
+          requestNumber: cr.requestNumber || cr.id,
           title: cr.requestedChange,
-          value: hideFinancials ? null : cr.costImpactAmount,
-          status: cr.status || "PENDING",
+          originalRequirement: cr.originalRequirement,
+          requestedChange: cr.requestedChange,
+          reason: cr.reason,
+          technicalImpact: cr.technicalImpact,
+          requestedBy: cr.requestedBy,
+          source: cr.source,
+          timelineImpactDays: cr.timelineImpactDays,
+          estimatedHours: cr.estimatedHours,
+          value: canViewFinancials ? cr.costImpactAmount : null,
+          costImpactAmount: canViewFinancials ? cr.costImpactAmount : null,
+          status: cr.status || "DRAFT",
+          clientRespondedByName: cr.clientRespondedByName,
+          clientRespondedAt: cr.clientRespondedAt,
+          clientDecisionNote: cr.clientDecisionNote,
           date: safeFormatDate(cr.createdAt, "Recently"),
+          createdAt: cr.createdAt,
+        })),
+        discussions: project.discussions.map((d) => ({
+          id: d.id,
+          date: d.date,
+          summary: d.summary,
+          discussionText: d.discussionText,
+          decisionsText: d.decisionsText,
+          actionItemsText: d.actionItemsText,
+          visibility: d.visibility,
+          acknowledgedByName: d.acknowledgedByName,
+          acknowledgedAt: d.acknowledgedAt,
+          createdBy: d.createdBy?.name || "Team Member",
+          clientContact: d.clientContact?.name || null,
+        })),
+        paymentMilestones: canViewFinancials
+          ? project.paymentMilestones.map((pm) => ({
+              id: pm.id,
+              title: pm.title,
+              amount: pm.amount,
+              dueDate: pm.dueDate,
+              status: pm.status,
+              paidAmount: pm.paidAmount,
+              paidAt: pm.paidAt,
+              paymentMethod: pm.paymentMethod,
+              transactionReference: pm.transactionReference,
+              invoiceNumber: pm.invoiceNumber,
+              notes: pm.notes,
+            }))
+          : [],
+        invoices: canViewFinancials ? project.invoices : [],
+        approvals: project.approvals.map((a) => ({
+          id: a.id,
+          entityType: a.entityType,
+          entityId: a.entityId,
+          entityTitle: a.entityTitle,
+          entityVersion: a.entityVersion,
+          decision: a.decision,
+          signerName: a.signerName,
+          signerEmail: a.signerEmail,
+          notes: a.notes,
+          contentSha256: a.contentSha256,
+          createdAt: a.createdAt,
         })),
         clientUpdates: project.clientUpdates.map((u) => ({
           id: u.id,
+          projectId: u.projectId,
+          projectName: project.name,
+          projectCode: project.projectNumber,
           title: u.title || "Update",
           content: u.content || "",
+          blockers: u.blockers || null,
+          healthStatus: u.healthStatus || "ON_TRACK",
+          visibility: u.visibility || "INTERNAL",
           authorName: u.author?.name || "Team Member",
+          author: {
+            id: u.author?.id || "unknown",
+            name: u.author?.name || "Team Member",
+            email: u.author?.email || "",
+            designation: u.author?.designation || "Team Member",
+            avatarUrl: u.author?.avatarUrl || null,
+            roleInProject: u.author?.designation || "Team Member",
+          },
           createdAt: u.createdAt,
+          formattedDate: new Date(u.createdAt).toLocaleDateString("en-IN", {
+            timeZone: "Asia/Kolkata",
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+            hour12: true,
+          }),
         })),
       },
     });
@@ -257,9 +460,16 @@ export async function PATCH(
     }
 
     const updateData: Record<string, any> = { ...parsed.data };
-    // Non-admin Tech Leads cannot alter contractValue
     if (!canManageProjects) {
       delete updateData.contractValue;
+    }
+
+    const changes: Record<string, { before: unknown; after: unknown }> = {};
+    for (const [k, v] of Object.entries(updateData)) {
+      const prev = (existing as Record<string, unknown>)[k];
+      if (String(prev ?? "") !== String(v ?? "")) {
+        changes[k] = { before: prev ?? null, after: v ?? null };
+      }
     }
 
     const project = await prisma.project.update({
@@ -273,7 +483,7 @@ export async function PATCH(
       entityType: "PROJECT",
       entityId: project.id,
       projectId: project.id,
-      metadata: { fields: Object.keys(updateData) },
+      metadata: { fields: Object.keys(updateData), changes },
     });
 
     return NextResponse.json({

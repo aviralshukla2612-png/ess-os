@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
 import { notifyAdmins, formatToIST } from "@/lib/notifications";
 import { getISTDayRange } from "@/lib/attendance/dateUtils";
-import { ALLOWED_BREAK_TYPES } from "@/lib/attendance/types";
+import { normalizeBreakType } from "@/lib/attendance/types";
 import { z } from "zod";
 
 const breakActionSchema = z.object({
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
         punchOut: null,
         OR: [{ dateKey }, { date: { gte: startOfDay, lte: endOfDay } }],
       },
-      select: { id: true },
+      select: { id: true, punchOutRequestStatus: true },
     });
 
     if (!activeShift) {
@@ -56,14 +56,22 @@ export async function POST(req: Request) {
       );
     }
 
+    if (activeShift.punchOutRequestStatus === "PENDING") {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Your early punch-out request is pending approval. Cancel the request first to resume or take a break.",
+        },
+        { status: 409 }
+      );
+    }
+
     const { action, statusType, notes } = parsed.data;
     const now = new Date();
     const empName = employee.user?.name || authRes.name;
 
     if (action === "START") {
-      const normalizedType = statusType && (ALLOWED_BREAK_TYPES as readonly string[]).includes(statusType)
-        ? statusType
-        : "BREAK";
+      const normalizedType = normalizeBreakType(statusType);
 
       const breakEvent = await prisma.$transaction(async (tx) => {
         await tx.employeeStatusEvent.updateMany({

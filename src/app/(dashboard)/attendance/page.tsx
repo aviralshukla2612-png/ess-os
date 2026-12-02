@@ -162,6 +162,9 @@ export default function AttendanceWorkClockPage() {
     breakType,
     punchInTime,
     punchOutTime,
+    punchOutReason: pendingPunchOutReason,
+    punchOutRequestedAt,
+    requiredWorkSeconds,
     currentProject,
     currentTask,
     usedLunchSeconds,
@@ -180,6 +183,7 @@ export default function AttendanceWorkClockPage() {
     punchOut,
     confirmPunchOutAnyway,
     markPunchOutPending,
+    cancelPunchOutRequest,
     toggleGeofenceError,
     toggleDeviceError,
     formatHMS,
@@ -265,7 +269,8 @@ export default function AttendanceWorkClockPage() {
     }
   }, [startDate, endDate, session?.user?.employeeId]);
 
-  const REQUIRED_WORK_SECONDS = parseInt(process.env.NEXT_PUBLIC_REQUIRED_WORK_HOURS || "8") * 3600;
+  const REQUIRED_WORK_SECONDS = requiredWorkSeconds || 8 * 3600;
+  const [isCancellingEarlyOut, setIsCancellingEarlyOut] = useState(false);
   const progressPercent = Math.min(100, Math.round((creditedWorkSeconds / REQUIRED_WORK_SECONDS) * 100));
   const estimatedFinishTime = remainingWorkSeconds === 0
     ? "Completed!"
@@ -377,9 +382,9 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
   };
 
   const handleConfirmBreak = async () => {
-    startBreak(selectedBreakType, customBreakReason);
     setIsBreakSheetOpen(false);
-    showToast(`✓ Break started: ${selectedBreakType}`, "info");
+    await startBreak(selectedBreakType, customBreakReason);
+    setCustomBreakReason("");
   };
 
   const handleChangeWorkSubmit = (e: React.FormEvent) => {
@@ -417,10 +422,10 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
       const data = await response.json();
 
       if (data.success) {
-        markPunchOutPending();
+        markPunchOutPending(punchOutReason.trim(), data.data?.punchOutRequestedAt);
         setIsPunchOutConfirmOpen(false);
         setPunchOutReason("");
-        showToast("Punch out request submitted for admin approval.", "info");
+        showToast("Early punch-out request submitted. Your work clock is paused awaiting approval.", "info");
       } else {
         showToast(data.error || "Failed to submit request", "error");
       }
@@ -503,7 +508,7 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
   }
 
   return (
-    <div className="space-y-8 pb-20 max-w-4xl mx-auto">
+    <div className="space-y-6 pb-16 w-full">
       {renderTabToggle()}
       {/* Module Header */}
       <PageHeader
@@ -576,6 +581,51 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
           >
             <Play className="w-4 h-4 fill-white" />
             <span>{isPunchingIn ? "Punching In..." : "Punch In to Work Clock"}</span>
+          </button>
+        </div>
+      )}
+
+      {/* STATE 3B: EARLY PUNCH-OUT PENDING APPROVAL (CLOCK PAUSED) */}
+      {status === "PUNCH_OUT_PENDING" && (
+        <div className="bg-white dark:bg-[#111113] rounded-xl border border-amber-300/80 dark:border-amber-600/40 p-8 space-y-6 text-center">
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 text-xs font-semibold">
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+            <span>EARLY PUNCH-OUT PENDING APPROVAL • CLOCK PAUSED</span>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-6xl sm:text-7xl font-semibold font-mono tabular-nums tracking-tight text-zinc-900 dark:text-zinc-100">
+              {formatHMS(workSeconds)}
+            </div>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
+              Your shift timer was paused{" "}
+              {punchOutRequestedAt
+                ? `at ${new Date(punchOutRequestedAt).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}`
+                : "when your request was submitted"}
+              . Once reviewed by your manager, your shift will either close automatically or resume.
+            </p>
+            {pendingPunchOutReason && (
+              <div className="max-w-md mx-auto mt-2 px-4 py-2.5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-700 dark:text-zinc-300">
+                <span className="font-semibold">Submitted Reason:</span> {pendingPunchOutReason}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={isCancellingEarlyOut}
+            onClick={async () => {
+              setIsCancellingEarlyOut(true);
+              await cancelPunchOutRequest();
+              setIsCancellingEarlyOut(false);
+            }}
+            className="w-full max-w-sm mx-auto py-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-zinc-900 font-semibold text-xs shadow-sm transition-all flex items-center justify-center gap-2"
+          >
+            <Play className="w-4 h-4 fill-current" />
+            <span>{isCancellingEarlyOut ? "Cancelling Request..." : "Cancel Request & Resume Shift"}</span>
           </button>
         </div>
       )}
@@ -735,7 +785,7 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
               </div>
               <div className="w-full h-3 bg-zinc-100 dark:bg-zinc-950 rounded-full overflow-hidden border border-zinc-200 dark:border-zinc-800">
                 <div
-                  className="h-full bg-zinc-50 dark:bg-zinc-900 rounded-full transition-all duration-300"
+                  className="h-full bg-zinc-900 dark:bg-zinc-100 rounded-full transition-all duration-300"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
@@ -751,7 +801,7 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
               </div>
               <div className="w-full h-3 bg-zinc-100 dark:bg-zinc-950 rounded-full overflow-hidden border border-zinc-200 dark:border-zinc-800">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${breakSeconds > (lunchAllowanceSeconds + teaAllowanceSeconds) ? 'bg-rose-500' : 'bg-zinc-50 dark:bg-zinc-900'}`}
+                  className={`h-full rounded-full transition-all duration-300 ${breakSeconds > (lunchAllowanceSeconds + teaAllowanceSeconds) ? 'bg-rose-500' : 'bg-amber-500'}`}
                   style={{ width: `${Math.min(100, (breakSeconds / (lunchAllowanceSeconds + teaAllowanceSeconds || 1)) * 100)}%` }}
                 />
               </div>
@@ -767,7 +817,7 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
               </div>
               <div className="w-full h-3 bg-zinc-100 dark:bg-zinc-950 rounded-full overflow-hidden border border-zinc-200 dark:border-zinc-800">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${usedCallSeconds > callAllowanceSeconds ? 'bg-rose-500' : 'bg-zinc-50 dark:bg-zinc-900'}`}
+                  className={`h-full rounded-full transition-all duration-300 ${usedCallSeconds > callAllowanceSeconds ? 'bg-rose-500' : 'bg-blue-500'}`}
                   style={{ width: `${Math.min(100, (usedCallSeconds / (callAllowanceSeconds || 1)) * 100)}%` }}
                 />
               </div>
@@ -915,12 +965,18 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
                 </tr>
               ) : (
                 attendanceRecords.map((record) => {
-                  const formatTime = (isoString: string) => {
-                    if (!isoString) return "--";
-                    return new Date(isoString).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                  const formatTime = (rawOrFormatted: string | null | undefined) => {
+                    if (!rawOrFormatted) return "--";
+                    if (/^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(rawOrFormatted.trim())) return rawOrFormatted.trim();
+                    const parsed = new Date(rawOrFormatted);
+                    if (Number.isNaN(parsed.getTime())) return rawOrFormatted;
+                    return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                   };
-                  const formatDate = (isoString: string) => {
-                    return new Date(isoString).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+                  const formatDate = (dateVal: string) => {
+                    if (!dateVal) return "--";
+                    const parsed = new Date(dateVal);
+                    if (Number.isNaN(parsed.getTime())) return dateVal;
+                    return parsed.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
                   };
                   const formatMins = (mins: number) => {
                     if (!mins) return "--";
@@ -931,13 +987,13 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
                   return (
                     <tr key={record.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
                       <td className="p-3 font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-                        {formatDate(record.date)}
+                        {formatDate(record.rawDate || record.date)}
                       </td>
                       <td className="p-3 text-zinc-600 dark:text-zinc-300 font-mono">
-                        {formatTime(record.punchIn)}
+                        {formatTime(record.rawPunchIn || record.punchIn)}
                       </td>
                       <td className="p-3 text-zinc-600 dark:text-zinc-300 font-mono">
-                        {formatTime(record.punchOut)}
+                        {formatTime(record.rawPunchOut || record.punchOut)}
                       </td>
                       <td className="p-3">
                         <span className={`px-2 py-1 rounded-md text-[10px] font-bold ${

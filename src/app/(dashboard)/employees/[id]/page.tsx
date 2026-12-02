@@ -63,6 +63,49 @@ export default function EmployeeDetailPage() {
     fetchHolidays();
   }, [employeeParamId]);
 
+  React.useEffect(() => {
+    if (!employee || !selectedMonth) return;
+    const [yearStr, monthStr] = selectedMonth.split("-");
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10) - 1;
+    if (Number.isNaN(year) || Number.isNaN(month)) return;
+    const totalDaysInMonth = new Date(year, month + 1, 0).getDate();
+    let weekends = 0;
+    for (let d = 1; d <= totalDaysInMonth; d++) {
+      if (new Date(year, month, d).getDay() === 0) weekends++;
+    }
+    const nonSundayHolidays = companyHolidays.filter((h: any) => {
+      const dt = new Date(h.date);
+      return dt.getFullYear() === year && dt.getMonth() === month && dt.getDay() !== 0;
+    });
+    const workingDays = Math.max(1, totalDaysInMonth - weekends - nonSundayHolidays.length);
+    const monthAtts = (employee.rawAttendances || []).filter((a: any) => {
+      const dt = new Date(a.date || a.punchIn);
+      return dt.getFullYear() === year && dt.getMonth() === month;
+    });
+    const halfDays = monthAtts.filter((a: any) => {
+      const mins =
+        a.totalMinutes ||
+        (a.punchIn && a.punchOut
+          ? Math.max(0, Math.floor((new Date(a.punchOut).getTime() - new Date(a.punchIn).getTime()) / 60000))
+          : 0);
+      return a.status === "HALF_DAY" || a.punchOutRequestStatus === "APPROVED" || (a.punchOut && mins < 420);
+    }).length;
+    const now = new Date();
+    const isCurrentMonth = year === now.getFullYear() && month === now.getMonth();
+    const limitDay = isCurrentMonth ? now.getDate() : totalDaysInMonth;
+    const holidayDays = new Set(nonSundayHolidays.map((h: any) => new Date(h.date).getDate()));
+    let elapsedWorkDays = 0;
+    for (let d = 1; d <= limitDay; d++) {
+      const dow = new Date(year, month, d).getDay();
+      if (dow !== 0 && !holidayDays.has(d)) elapsedWorkDays++;
+    }
+    const fullLeaves = Math.max(0, elapsedWorkDays - monthAtts.length);
+    setSimWorkingDays(workingDays);
+    setSimUnpaidLeaves(fullLeaves);
+    setSimHalfDays(halfDays);
+  }, [employee, companyHolidays, selectedMonth]);
+
   const fetchHolidays = async () => {
     try {
       const res = await fetch(apiUrl("/api/holidays"));
@@ -143,6 +186,7 @@ export default function EmployeeDetailPage() {
           }) || [],
           rawAttendances: e.attendances || [],
           rawStatusEvents: e.statusEvents || [],
+          rawLeaves: e.leaveRequests || [],
           attendanceRecord: e.attendances?.map((a: any) => {
             const dayStr = new Date(a.date || a.punchIn).toDateString();
             const dayBreaks = e.statusEvents?.filter((ev: any) => {
@@ -373,13 +417,13 @@ export default function EmployeeDetailPage() {
     const avgWorkPerDayMin = daysPresent > 0 ? Math.round(totalWorkMin / daysPresent) : 0;
     const avgWorkPerDay = `${Math.floor(avgWorkPerDayMin / 60)}h ${avgWorkPerDayMin % 60}m`;
 
-    // Half days count
+    // Half days count (only genuine short/early approved days, never rejected requests)
     const halfDaysCount = monthAtts.filter((a: any) => {
       const mins = a.totalMinutes || (a.punchIn && a.punchOut ? Math.max(0, Math.floor((new Date(a.punchOut).getTime() - new Date(a.punchIn).getTime()) / 60000)) : 0);
-      return a.punchOutRequestStatus === "APPROVED" || a.punchOutReason?.toLowerCase().includes("early") || (a.punchOut && mins < 420);
+      return a.status === "HALF_DAY" || a.punchOutRequestStatus === "APPROVED" || (a.punchOut && mins < 420);
     }).length;
 
-    // Total Holidays & Off Days count
+    // Total Holidays & Off Days count (avoid double-counting holidays falling on Sundays)
     const [yearStr, monthStr] = monthKey.split("-");
     const year = parseInt(yearStr);
     const month = parseInt(monthStr) - 1;
@@ -391,7 +435,8 @@ export default function EmployeeDetailPage() {
       if (dayOfWeek === 0) totalWeekendsCount++;
     }
 
-    const totalDeclaredHolidays = monthHolidays.length;
+    const nonSundayHolidays = monthHolidays.filter((h: any) => new Date(h.date).getDay() !== 0);
+    const totalDeclaredHolidays = nonSundayHolidays.length;
     const totalOffDaysCount = totalWeekendsCount + totalDeclaredHolidays;
     const totalWorkingDaysInMonth = Math.max(1, totalDaysInMonth - totalOffDaysCount);
 
@@ -399,13 +444,28 @@ export default function EmployeeDetailPage() {
     const now = new Date();
     const isCurrentMonth = year === now.getFullYear() && month === now.getMonth();
     const elapsedLimitDay = isCurrentMonth ? now.getDate() : totalDaysInMonth;
-    const holidayDaySet = new Set(monthHolidays.map((h: any) => new Date(h.date).getDate()));
+    const holidayDaySet = new Set(nonSundayHolidays.map((h: any) => new Date(h.date).getDate()));
     let elapsedWorkingDays = 0;
     for (let d = 1; d <= elapsedLimitDay; d++) {
       const dow = new Date(year, month, d).getDay();
       if (dow !== 0 && !holidayDaySet.has(d)) elapsedWorkingDays++;
     }
-    const fullDayLeavesCount = Math.max(0, elapsedWorkingDays - daysPresent);
+
+    // Approved leave days in this month
+    const approvedLeaveDaysInMonth = (employee.rawLeaves || []).reduce((sum: number, lv: any) => {
+      const s = new Date(lv.startDate);
+      const e = new Date(lv.endDate);
+      let count = 0;
+      for (let d = 1; d <= totalDaysInMonth; d++) {
+        const cur = new Date(year, month, d);
+        if (cur >= new Date(s.getFullYear(), s.getMonth(), s.getDate()) && cur <= new Date(e.getFullYear(), e.getMonth(), e.getDate()) && cur.getDay() !== 0 && !holidayDaySet.has(d)) {
+          count++;
+        }
+      }
+      return sum + Math.min(count, lv.days || count);
+    }, 0);
+
+    const fullDayLeavesCount = Math.max(approvedLeaveDaysInMonth, Math.max(0, elapsedWorkingDays - daysPresent));
 
     return {
       totalWorkHours,
@@ -460,6 +520,16 @@ export default function EmployeeDetailPage() {
         return localStr === dayDateStr;
       });
 
+      const leaveMatch = (employee?.rawLeaves || []).find((lv: any) => {
+        const s = new Date(lv.startDate);
+        const e = new Date(lv.endDate);
+        const cur = new Date(year, month, d);
+        return (
+          cur >= new Date(s.getFullYear(), s.getMonth(), s.getDate()) &&
+          cur <= new Date(e.getFullYear(), e.getMonth(), e.getDate())
+        );
+      });
+
       let statusType: "GREEN" | "RED" | "GREY" | "BLUE" | "NONE" = "NONE";
       let statusLabel = "No Punch Record";
       let workHoursText = "";
@@ -479,9 +549,10 @@ export default function EmployeeDetailPage() {
         const m = mins % 60;
         workHoursText = `${hrs}h ${m}m`;
 
-        const isEarlyPunchOut = attRecord.punchOutRequestStatus === "APPROVED" || 
-                                attRecord.punchOutReason?.toLowerCase().includes("early") || 
-                                (attRecord.punchOut && mins < 420);
+        const isEarlyPunchOut =
+          attRecord.status === "HALF_DAY" ||
+          attRecord.punchOutRequestStatus === "APPROVED" ||
+          (attRecord.punchOut && mins < 420);
 
         if (attRecord.punchIn && !attRecord.punchOut && dayDateStr === todayStr) {
           statusType = "BLUE";
@@ -496,6 +567,10 @@ export default function EmployeeDetailPage() {
           statusType = "RED";
           statusLabel = "Incomplete Hours";
         }
+      } else if (leaveMatch) {
+        statusType = "BLUE";
+        statusLabel = `Approved ${leaveMatch.leaveType} Leave`;
+        workHoursText = `${leaveMatch.leaveType} Leave`;
       } else if (isWeekend) {
         statusType = "GREY";
         statusLabel = "Weekend / Holiday";

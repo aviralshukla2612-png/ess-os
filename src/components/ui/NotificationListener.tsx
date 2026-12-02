@@ -114,22 +114,46 @@ export function NotificationListener() {
   const router = useRouter();
 
   const [liveToast, setLiveToast] = useState<LiveToastNotification | null>(null);
+  const toastQueueRef = useRef<LiveToastNotification[]>([]);
   const registeredTokenRef = useRef<string | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
   const isInitialMountRef = useRef<boolean>(true);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const triggerLiveAlert = useCallback((notif: LiveToastNotification) => {
-    if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
-
-    playNotificationChime();
-    showDesktopAlert(notif.title, notif.message, notif.linkUrl);
-    setLiveToast(notif);
-
-    dismissTimerRef.current = setTimeout(() => {
+  const showNextInQueue = useCallback(() => {
+    const next = toastQueueRef.current.shift();
+    if (!next) {
       setLiveToast(null);
-    }, 7000);
+      return;
+    }
+    playNotificationChime();
+    showDesktopAlert(next.title, next.message, next.linkUrl);
+    setLiveToast(next);
+    if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+    dismissTimerRef.current = setTimeout(() => {
+      showNextInQueue();
+    }, 6500);
   }, []);
+
+  const triggerLiveAlert = useCallback(
+    (notif: LiveToastNotification) => {
+      toastQueueRef.current.push(notif);
+      setLiveToast((current) => {
+        if (!current) {
+          const head = toastQueueRef.current.shift()!;
+          playNotificationChime();
+          showDesktopAlert(head.title, head.message, head.linkUrl);
+          if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+          dismissTimerRef.current = setTimeout(() => {
+            showNextInQueue();
+          }, 6500);
+          return head;
+        }
+        return current;
+      });
+    },
+    [showNextInQueue]
+  );
 
   // Register FCM token ONLY if Notification permission was already explicitly granted
   useEffect(() => {
@@ -150,6 +174,11 @@ export function NotificationListener() {
         const token = await requestForToken();
         if (token && token !== registeredTokenRef.current) {
           registeredTokenRef.current = token;
+          try {
+            localStorage.setItem("ess_fcm_token", token);
+          } catch {
+            // ignore storage errors
+          }
           await fetch(apiUrl("/api/users/fcm-token"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -211,14 +240,15 @@ export function NotificationListener() {
 
           const brandNew = unreadList.filter((n) => !seenIdsRef.current.has(n.id));
           if (brandNew.length > 0) {
-            brandNew.forEach((n) => seenIdsRef.current.add(n.id));
-            const newest = brandNew[0];
-            triggerLiveAlert({
-              id: newest.id,
-              title: newest.title,
-              message: newest.message,
-              linkUrl: newest.linkUrl,
-              type: newest.urgency || "INFO",
+            brandNew.forEach((n) => {
+              seenIdsRef.current.add(n.id);
+              triggerLiveAlert({
+                id: n.id,
+                title: n.title,
+                message: n.message,
+                linkUrl: n.linkUrl,
+                type: n.urgency || "INFO",
+              });
             });
           }
         }

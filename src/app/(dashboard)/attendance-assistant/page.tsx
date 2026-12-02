@@ -158,11 +158,11 @@ export default function AttendanceAssistantPage() {
                 ESS Attendance AI Assistant
               </h1>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                LIVE DATABASE
+                LIVE INSIGHTS
               </span>
             </div>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Natural-language attendance intelligence powered by Prisma & SQLite • Asia/Kolkata IST
+              Ask questions about team attendance, hours, and schedules (IST)
             </p>
           </div>
         </div>
@@ -194,11 +194,11 @@ export default function AttendanceAssistantPage() {
                     Welcome to ESS Attendance Analytics
                   </h2>
                   <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-2xl mb-2.5">
-                    Ask any operational question regarding employee attendance, late punch-ins, unclosed shifts, department rankings, or generate verified vector PDF reports. All answers are queried directly from the verified SQLite database with zero hallucination.
+                    Ask any question about team attendance, late arrivals, active shifts, department summaries, or download attendance PDF reports.
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-500 dark:text-zinc-400 pt-2 border-t border-zinc-100 dark:border-zinc-800">
                     <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
-                      <ShieldCheck className="w-3.5 h-3.5" /> Role-Based Access Enforced
+                      <ShieldCheck className="w-3.5 h-3.5" /> Verified Attendance Records
                     </span>
                     <span>•</span>
                     <span className="flex items-center gap-1">
@@ -444,7 +444,7 @@ export default function AttendanceAssistantPage() {
               <div className="flex items-center gap-3 p-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg max-w-md shadow-xs">
                 <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
                 <p className="text-xs text-zinc-600 dark:text-zinc-400 font-medium">
-                  Querying SQLite database & verifying attendance rules...
+                  Checking attendance records...
                 </p>
               </div>
             )}

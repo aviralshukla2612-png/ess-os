@@ -4,7 +4,7 @@
 - **Typography (`next/font/google`, zero-CLS, zero `@import`):**
   - **Primary UI & Headings:** `Geist` (`--font-geist-sans`, OpenType `cv02`/`cv03`/`cv04`/`cv11`, weights `400/500/600/700`).
   - **Monospace (IDs, Shortcuts & Timers Only):** `Geist Mono` (`--font-geist-mono`) strictly for record codes (`INV-2026-002`, `EMP-001`, `PRJ-`), `⌘K`, and live stopwatches. Never apply `font-mono` to INR currency totals or section headings—use proportional `Geist` with `tabular-nums`.
-- **Default Theme:** **Light Mode** default on first visit (zero-FOUC pre-hydration script in `src/app/layout.tsx` honoring `ess-theme` in `localStorage`, with Light / Dark / System selectable via `ThemeToggle`).
+- **Default Theme:** **Dark Mode** default on first visit (`#09090B`, zero-FOUC pre-hydration script in `src/app/layout.tsx` honoring `ess-theme` in `localStorage`, with Light / Dark / System selectable via `ThemeToggle` and adaptive `<BrandLogo />` Obsidian Emblem Tile in Light Mode).
 - **Surface & Border Ladder:**
   - **Light:** Canvas `#FAFAFA`, Surface `#FFFFFF`, Subtle `#F4F4F5`, Hairline Border `#E4E4E7`, Primary Text `#09090B`, Secondary `#52525B`, Muted `#71717A`.
   - **Dark:** Canvas `#09090B`, Surface `#111113`, Subtle `#18181B`, Hairline Border `#27272A`, Primary Text `#FAFAFA`, Secondary `#A1A1AA`.
@@ -15,7 +15,6 @@
 - **Shape & Elevation Discipline:**
   - Standard `8px` (`rounded-lg`) cards/inputs/buttons and `12px` (`rounded-xl`) modals/drawers.
   - Flat `1px` borders on resting cards (zero `backdrop-blur`, zero `shadow-xl`/`shadow-2xl`, zero radial gradient blobs, zero decorative `Sparkles`, zero raw UI emojis).
-  - Shared primitives exported from `src/components/ui/primitives.tsx` (`Card`, `Button`, `Badge`, `cn`).
 
 ## 2. Shell & Sidebar Information Architecture (Role-Adaptive)
 - **Header (`h-14` / `56px`):** Solid surface with `1px` bottom border, clean `ESS OS` wordmark, `Search... ⌘K`, quiet `Assistant` drawer trigger (replacing the legacy floating violet bubble), compact Work Clock, Notifications, Theme Toggle, and Profile Menu.

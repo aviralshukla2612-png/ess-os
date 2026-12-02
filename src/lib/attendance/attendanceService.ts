@@ -4,6 +4,8 @@ import {
   getISTDayRange,
   getISTDateString,
   getISTMonthRange,
+  getISTDateTimeAt,
+  parseTimeHHMM,
   formatTimeIST,
   isLateArrival,
   calculateNetWorkAndBreakMinutes,
@@ -40,12 +42,62 @@ export function hasAdminAttendanceAccess(user: CurrentUserSession): boolean {
   return false;
 }
 
+export interface AttendanceShiftConfig {
+  workStartTime: string;
+  workEndTime: string;
+  graceMinutes: number;
+  cutoffHour: number;
+  cutoffMinute: number;
+  endHour: number;
+  endMinute: number;
+  requiredWorkSeconds: number;
+}
+
+/**
+ * Loads dynamic company shift timings from SystemSetting (with safe 10:00–19:00 + 15m grace defaults).
+ */
+export async function getAttendanceShiftConfig(): Promise<AttendanceShiftConfig> {
+  const rows = await prisma.systemSetting.findMany({
+    where: { key: { in: ["workStartTime", "workEndTime", "graceMinutes"] } },
+  });
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+
+  const workStartTime = map.get("workStartTime") || "10:00";
+  const workEndTime = map.get("workEndTime") || "19:00";
+  const parsedGrace = Number(map.get("graceMinutes"));
+  const graceMinutes = Number.isNaN(parsedGrace) ? 15 : Math.max(0, Math.min(120, Math.floor(parsedGrace)));
+
+  const start = parseTimeHHMM(workStartTime, 10, 0);
+  const end = parseTimeHHMM(workEndTime, 19, 0);
+
+  const cutoffTotalMin = start.hour * 60 + start.minute + graceMinutes;
+  const cutoffHour = Math.min(23, Math.floor(cutoffTotalMin / 60));
+  const cutoffMinute = cutoffTotalMin % 60;
+
+  // Standard required work duration: shift span minus 60m break window, clamped [4h, 12h] (default 8h)
+  const rawSpanMins = end.hour * 60 + end.minute - (start.hour * 60 + start.minute);
+  const netRequiredMins = rawSpanMins >= 300 ? Math.min(720, Math.max(240, rawSpanMins - 60)) : 480;
+
+  return {
+    workStartTime,
+    workEndTime,
+    graceMinutes,
+    cutoffHour,
+    cutoffMinute,
+    endHour: end.hour,
+    endMinute: end.minute,
+    requiredWorkSeconds: netRequiredMins * 60,
+  };
+}
+
 /**
  * Safe cleanup of forgotten un-punched-out shifts from previous IST calendar days.
- * Uses strict IST day-end boundaries (23:59:59.999 IST) and deducts logged breaks consistently.
+ * Caps auto punch-out at configured company workEndTime (never inflating to 23:59:59)
+ * and expires any dangling PENDING early punch-out requests.
  */
 export async function closeDanglingPreviousShifts(employeeId?: string): Promise<number> {
   const { startOfDay: todayStartIST } = getISTDayRange();
+  const shiftCfg = await getAttendanceShiftConfig();
 
   const whereClause: any = {
     punchOut: null,
@@ -62,7 +114,18 @@ export async function closeDanglingPreviousShifts(employeeId?: string): Promise<
   let closed = 0;
 
   for (const record of forgotten) {
-    const { startOfDay, endOfDay: autoPunchOut } = getISTDayRange(record.punchIn || record.date);
+    const refDate = record.punchIn || record.date;
+    const { startOfDay, endOfDay } = getISTDayRange(refDate);
+    const configuredEnd = getISTDateTimeAt(refDate, shiftCfg.endHour, shiftCfg.endMinute);
+
+    // If employee had a pending early punch-out request, close at requested time; otherwise cap at shift end
+    const candidateOut =
+      record.punchOutRequestStatus === "PENDING" && record.punchOutRequestedAt
+        ? new Date(record.punchOutRequestedAt)
+        : configuredEnd > record.punchIn
+        ? configuredEnd
+        : endOfDay;
+    const autoPunchOut = candidateOut > endOfDay ? endOfDay : candidateOut < record.punchIn ? record.punchIn : candidateOut;
 
     const breakEvents = await prisma.employeeStatusEvent.findMany({
       where: {
@@ -70,7 +133,7 @@ export async function closeDanglingPreviousShifts(employeeId?: string): Promise<
         startedAt: { gte: startOfDay, lte: autoPunchOut },
         statusType: { not: "WORKING" },
       },
-      select: { startedAt: true, endedAt: true },
+      select: { startedAt: true, endedAt: true, statusType: true, notes: true },
     });
 
     const { netWorkMinutes } = calculateNetWorkAndBreakMinutes(
@@ -79,26 +142,41 @@ export async function closeDanglingPreviousShifts(employeeId?: string): Promise<
       breakEvents
     );
 
+    const isLate = isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute);
+
     const res = await prisma.$transaction(async (tx) => {
       const updated = await tx.attendance.updateMany({
         where: { id: record.id, punchOut: null },
         data: {
           punchOut: autoPunchOut,
           totalMinutes: netWorkMinutes,
-          status: record.status || (isLateArrival(record.punchIn) ? "LATE" : "PRESENT"),
-          punchOutReason: "Auto punch-out: system shift closure at IST day boundary.",
+          status: record.status || (isLate ? "LATE" : "PRESENT"),
+          punchOutReason:
+            record.punchOutRequestStatus === "PENDING"
+              ? "Auto-closed: pending early punch-out request expired at day rollover."
+              : `Auto punch-out: shift closed at ${shiftCfg.workEndTime} IST.`,
+          ...(record.punchOutRequestStatus === "PENDING"
+            ? { punchOutRequestStatus: "EXPIRED" }
+            : {}),
         },
       });
 
       if (updated.count > 0) {
-        await tx.employeeStatusEvent.updateMany({
+        const openEvents = await tx.employeeStatusEvent.findMany({
           where: {
             employeeId: record.employeeId,
             endedAt: null,
-            startedAt: { gte: startOfDay, lte: autoPunchOut },
+            startedAt: { gte: startOfDay, lte: endOfDay },
           },
-          data: { endedAt: autoPunchOut },
+          select: { id: true, startedAt: true },
         });
+        for (const ev of openEvents) {
+          const safeEnd = ev.startedAt > autoPunchOut ? ev.startedAt : autoPunchOut;
+          await tx.employeeStatusEvent.update({
+            where: { id: ev.id },
+            data: { endedAt: safeEnd },
+          });
+        }
       }
 
       return updated.count;
@@ -239,23 +317,35 @@ export class AttendanceService {
       if (!maxEnd || endOfDay > maxEnd) maxEnd = endOfDay;
     }
 
-    const allBreakEvents =
+    const [shiftCfg, allBreakEvents] = await Promise.all([
+      getAttendanceShiftConfig(),
       employeeIds.length > 0 && minStart && maxEnd
-        ? await prisma.employeeStatusEvent.findMany({
+        ? prisma.employeeStatusEvent.findMany({
             where: {
               employeeId: { in: employeeIds },
               startedAt: { gte: minStart, lte: maxEnd },
               statusType: { not: "WORKING" },
             },
-            select: { employeeId: true, startedAt: true, endedAt: true },
+            select: { id: true, employeeId: true, statusType: true, startedAt: true, endedAt: true, notes: true },
+            orderBy: { startedAt: "asc" },
           })
-        : [];
+        : Promise.resolve([]),
+    ]);
 
-    const breaksByEmpDay = new Map<string, Array<{ startedAt: Date; endedAt: Date | null }>>();
+    const breaksByEmpDay = new Map<
+      string,
+      Array<{ id: string; statusType: string; startedAt: Date; endedAt: Date | null; notes: string | null }>
+    >();
     for (const ev of allBreakEvents) {
       const key = `${ev.employeeId}:${getISTDateString(ev.startedAt)}`;
       const list = breaksByEmpDay.get(key) || [];
-      list.push({ startedAt: ev.startedAt, endedAt: ev.endedAt });
+      list.push({
+        id: ev.id,
+        statusType: ev.statusType,
+        startedAt: ev.startedAt,
+        endedAt: ev.endedAt,
+        notes: ev.notes,
+      });
       breaksByEmpDay.set(key, list);
     }
 
@@ -263,14 +353,20 @@ export class AttendanceService {
     const enriched = rawRecords.map((record) => {
       const dateKey = record.dateKey || getISTDateString(record.punchIn || record.date);
       const dayBreaks = breaksByEmpDay.get(`${record.employeeId}:${dateKey}`) || [];
-      const effectiveEnd = record.punchOut || now;
+      const effectiveEnd =
+        record.punchOut ||
+        (record.punchOutRequestStatus === "PENDING" && record.punchOutRequestedAt
+          ? record.punchOutRequestedAt
+          : now);
       const calc = calculateNetWorkAndBreakMinutes(record.punchIn, effectiveEnd, dayBreaks);
 
       const totalElapsedMinutes = record.punchOut
         ? record.totalMinutes ?? calc.netWorkMinutes
         : calc.netWorkMinutes;
 
-      const isLate = record.punchIn ? isLateArrival(record.punchIn) : false;
+      const isLate = record.punchIn
+        ? isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)
+        : false;
 
       return {
         id: record.id,
@@ -291,9 +387,11 @@ export class AttendanceService {
         isLate,
         totalMinutes: totalElapsedMinutes,
         breakMinutes: calc.breakMinutes,
+        breakEvents: dayBreaks,
         workHours: `${Math.floor(totalElapsedMinutes / 60)}h ${totalElapsedMinutes % 60}m`,
         punchOutReason: record.punchOutReason,
         punchOutRequestStatus: record.punchOutRequestStatus,
+        punchOutRejectionReason: record.punchOutRejectionReason,
       };
     });
 
@@ -351,18 +449,21 @@ export class AttendanceService {
     }
 
     const { startOfDay, endOfDay, dateKey } = getISTDayRange(record.punchIn || record.date);
-    const statusEvents = await prisma.employeeStatusEvent.findMany({
-      where: {
-        employeeId: record.employeeId,
-        startedAt: { gte: startOfDay, lte: endOfDay },
-      },
-      orderBy: { startedAt: "asc" },
-    });
+    const [shiftCfg, statusEvents] = await Promise.all([
+      getAttendanceShiftConfig(),
+      prisma.employeeStatusEvent.findMany({
+        where: {
+          employeeId: record.employeeId,
+          startedAt: { gte: startOfDay, lte: endOfDay },
+        },
+        orderBy: { startedAt: "asc" },
+      }),
+    ]);
 
     const breakEvents = statusEvents.filter((e) => e.statusType !== "WORKING");
     const calc = calculateNetWorkAndBreakMinutes(record.punchIn, record.punchOut || new Date(), breakEvents);
     const totalMinutes = record.punchOut ? record.totalMinutes ?? calc.netWorkMinutes : calc.netWorkMinutes;
-    const isLate = record.punchIn ? isLateArrival(record.punchIn) : false;
+    const isLate = record.punchIn ? isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute) : false;
 
     return {
       id: record.id,
@@ -413,7 +514,8 @@ export class AttendanceService {
     const activeEmpIds = new Set(activeEmployees.map((e) => e.id));
     const totalExpected = activeEmployees.length;
 
-    const [attendances, approvedLeaves] = await Promise.all([
+    const [shiftCfg, attendances, approvedLeaves] = await Promise.all([
+      getAttendanceShiftConfig(),
       prisma.attendance.findMany({
         where: {
           date: { gte: startOfDay, lte: endOfDay },
@@ -453,7 +555,7 @@ export class AttendanceService {
       const item = { id: a.employeeId, name: empName, department: empDept, punchIn: punchInStr };
 
       presentEmployees.push(item);
-      if (a.punchIn && isLateArrival(a.punchIn)) lateEmployees.push(item);
+      if (a.punchIn && isLateArrival(a.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)) lateEmployees.push(item);
       if (!a.punchOut) incompleteEmployees.push(item);
     }
 
@@ -588,7 +690,8 @@ export class AttendanceService {
       where.status = query.status;
     }
 
-    const [attendances, approvedLeaves, holidays] = await Promise.all([
+    const [shiftCfg, attendances, approvedLeaves, holidays] = await Promise.all([
+      getAttendanceShiftConfig(),
       empIds.length > 0
         ? prisma.attendance.findMany({
             where,
@@ -666,7 +769,7 @@ export class AttendanceService {
       totalWorkMinutes += mins;
       empEntry.totalMinutes += mins;
 
-      const isLate = att.punchIn ? isLateArrival(att.punchIn) : false;
+      const isLate = att.punchIn ? isLateArrival(att.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute) : false;
       if (isFirstForDay) {
         totalPresentDays++;
         if (isLate) {
@@ -772,7 +875,8 @@ export class AttendanceService {
       });
     }
 
-    const isLate = isLateArrival(now);
+    const shiftCfg = await getAttendanceShiftConfig();
+    const isLate = isLateArrival(now, shiftCfg.cutoffHour, shiftCfg.cutoffMinute);
 
     let attendance;
     try {
@@ -871,7 +975,7 @@ export class AttendanceService {
         startedAt: { gte: startOfDay, lte: punchOutTime },
         statusType: { not: "WORKING" },
       },
-      select: { startedAt: true, endedAt: true },
+      select: { startedAt: true, endedAt: true, statusType: true, notes: true },
     });
 
     const { netWorkMinutes, breakMinutes } = calculateNetWorkAndBreakMinutes(

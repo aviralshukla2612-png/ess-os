@@ -41,3 +41,4 @@ npx playwright test
 4. **KYC Encryption at Rest:** Encrypt `aadharNumber`, `panNumber`, `accountNumber`, and `ifscCode` via `src/lib/crypto.ts` (AES-256-GCM using `KYC_ENCRYPTION_KEY`) and return masked values by default unless Owner passes `?unmask=true`.
 5. **Production Seed & E2E Safety:** Never run `prisma/seed.ts` or Playwright `global.setup.ts` against `production.db`. Both refuse to mutate production data without explicit opt-in flags.
 6. **Memory Map Maintenance:** Read `docs/00-MEMORY-MAP.md` and `docs/04-DECISIONS-AND-FIX-LOG.md` before major edits, and update them in the same task when adding routes, models, or security policies.
+7. **Plain Human UI Copy Only (Zero Engineering Jargon):** Never expose technical terms (`AES-256`, `RBAC`, `HttpOnly`, `CSRF`, `Prisma`, `SQLite`, `v1.1 Enterprise`, `Live Database`, etc.) in user-facing screens, banners, or login copy — keep all UI text natural, minimal, and product-focused.

@@ -233,15 +233,15 @@ export default function ProjectsDirectoryPage() {
           <option value="PLANNING">Planning</option>
           <option value="IN_PROGRESS">In Progress</option>
           <option value="ON_HOLD">On Hold</option>
-          <option value="INCOMPLETE">Incomplete</option>
           <option value="COMPLETED">Completed</option>
+          <option value="CANCELLED">Cancelled</option>
         </select>
       </div>
 
       {/* Main Content Area: Kanban vs Directory List */}
       {loading ? (
         <div className="p-12 text-center text-zinc-400 text-sm">
-          Loading active project workspaces from database...
+          Loading active project workspaces...
         </div>
       ) : viewMode === "kanban" ? (
         <EmployeeProjectKanban
@@ -314,7 +314,7 @@ export default function ProjectsDirectoryPage() {
                 {/* Progress Bar */}
                 <div className="w-full h-2.5 bg-zinc-100 dark:bg-zinc-950 rounded-full overflow-hidden border border-zinc-200 dark:border-zinc-800">
                   <div
-                    className="h-full bg-zinc-50 dark:bg-zinc-900 rounded-full transition-all duration-300"
+                    className="h-full bg-zinc-900 dark:bg-zinc-100 rounded-full transition-all duration-300"
                     style={{ width: `${p.progress || 0}%` }}
                   />
                 </div>

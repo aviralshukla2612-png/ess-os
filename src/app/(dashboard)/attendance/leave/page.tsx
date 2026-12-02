@@ -69,6 +69,26 @@ export default function EmployeeLeavePage() {
     }
   };
 
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  const handleCancelLeave = async (leaveId: string) => {
+    setCancellingId(leaveId);
+    try {
+      const res = await fetch(apiUrl(`/api/attendance/leave/${leaveId}`), { method: "DELETE" });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        showToast("Leave request cancelled.", "success");
+        fetchLeaves();
+      } else {
+        showToast(json.error || "Could not cancel request", "error");
+      }
+    } catch {
+      showToast("Error cancelling leave request", "error");
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!employeeId) {
@@ -155,7 +175,7 @@ export default function EmployeeLeavePage() {
 
       {/* Balances Section */}
       {balances && (
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <BalanceCard 
             title="Sick Leave" 
             used={balances.sickLeaveUsed} 
@@ -167,6 +187,12 @@ export default function EmployeeLeavePage() {
             used={balances.casualLeaveUsed} 
             total={balances.casualLeaveTotal} 
             colorClass="bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/20" 
+          />
+          <BalanceCard 
+            title="Paid Leave" 
+            used={balances.paidLeaveUsed ?? 0} 
+            total={balances.paidLeaveTotal ?? 15} 
+            colorClass="bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20" 
           />
         </div>
       )}
@@ -188,6 +214,7 @@ export default function EmployeeLeavePage() {
                 >
                   <option value="SICK">Sick Leave</option>
                   <option value="CASUAL">Casual Leave</option>
+                  <option value="PAID">Paid Leave</option>
                 </select>
               </div>
 
@@ -293,7 +320,22 @@ export default function EmployeeLeavePage() {
                         {new Date(l.startDate).toLocaleDateString()} to {new Date(l.endDate).toLocaleDateString()} ({l.days} days)
                       </p>
                       <p className="text-xs text-zinc-700 dark:text-zinc-300 font-medium">Reason: {l.reason}</p>
+                      {l.rejectionReason && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                          Decline Note: {l.rejectionReason}
+                        </p>
+                      )}
                     </div>
+                    {l.status === "PENDING" && (
+                      <button
+                        type="button"
+                        disabled={cancellingId === l.id}
+                        onClick={() => handleCancelLeave(l.id)}
+                        className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold shrink-0 disabled:opacity-50"
+                      >
+                        {cancellingId === l.id ? "Cancelling..." : "Cancel Request"}
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>

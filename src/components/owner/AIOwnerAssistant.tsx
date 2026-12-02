@@ -31,7 +31,9 @@ export function AIOwnerAssistant() {
       if (!res.ok) {
         setResponse(json.error || "Unable to fetch insights.");
       } else {
-        setResponse(json.data?.answer || json.reply || json.answer || "No insights found.");
+        setResponse(
+          json.data?.reply || json.data?.answer || json.reply || json.answer || "No insights found."
+        );
       }
     } catch {
       setResponse("Could not reach ESS AI service. Please try again.");
@@ -52,7 +54,7 @@ export function AIOwnerAssistant() {
               Executive Brief
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Query live database intelligence across revenue, pipeline, projects, and attendance.
+              Ask anything about revenue, sales pipeline, projects, or team attendance.
             </p>
           </div>
         </div>
@@ -80,7 +82,7 @@ export function AIOwnerAssistant() {
           <div className="p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-line">
             <div className="font-semibold text-zinc-950 dark:text-zinc-50 mb-1.5 flex items-center gap-1.5">
               <Bot className="w-3.5 h-3.5 text-zinc-500" />
-              <span>Live Database Summary</span>
+              <span>Executive Summary</span>
             </div>
             {response}
           </div>

@@ -73,8 +73,8 @@ export function CookieConsentBanner() {
             )}
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-            ESS OS uses essential HttpOnly session cookies for authentication and security. Optional
-            preferences remain off until you consent. Review our{" "}
+            ESS OS uses essential cookies to keep you signed in securely. Optional preferences remain
+            off until you choose them. Review our{" "}
             <Link href="/privacy" className="text-blue-600 dark:text-blue-400 font-medium hover:underline">
               Privacy Policy
             </Link>{" "}
@@ -92,7 +92,7 @@ export function CookieConsentBanner() {
                   <div className="font-medium text-zinc-900 dark:text-zinc-100">
                     Essential Session &amp; Security
                   </div>
-                  <div className="text-[11px] text-zinc-500">Required for sign-in and CSRF protection</div>
+                  <div className="text-[11px] text-zinc-500">Required to keep your account signed in securely</div>
                 </div>
                 <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                   Always On

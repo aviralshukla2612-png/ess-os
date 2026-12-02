@@ -3,6 +3,7 @@ import { prisma, ensureDbReady } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
 import { encryptPii, decryptPii } from "@/lib/crypto";
 import { logActivityEvent } from "@/lib/events";
+import { notifyAdmins } from "@/lib/notifications";
 import { BASE_PATH } from "@/lib/config";
 import { z } from "zod";
 
@@ -273,6 +274,17 @@ export async function POST(req: Request) {
       metadata: { employeeId: employee.id, status: nextStatus },
     });
 
+    if (nextStatus === "PENDING") {
+      notifyAdmins({
+        title: `KYC Submitted: ${authRes.name}`,
+        message: `${authRes.name} submitted KYC documents for review.`,
+        linkUrl: "/admin/kyc",
+        type: "KYC_SUBMITTED",
+        urgency: "MEDIUM",
+        metadata: { employeeId: employee.id },
+      }).catch(() => {});
+    }
+
     return NextResponse.json({
       success: true,
       message: "KYC documents submitted successfully for Admin verification",
@@ -387,13 +399,19 @@ export async function PATCH(req: Request) {
 
     const hasData = hasAnyKycField(mergedPlain);
 
-    // Any modification to identity/bank fields on an APPROVED KYC resets status to PENDING for re-verification
+    // Only reset APPROVED KYC back to PENDING when sensitive fields change (prevents post-approval tampering).
+    // For NOT_SUBMITTED or REJECTED drafts, uploading a single file preserves draft/rejected status and remarks
+    // until the employee clicks Submit (POST /api/kyc).
     if (sensitiveFieldChanged) {
-      patchData.status = hasData ? "PENDING" : "NOT_SUBMITTED";
-      patchData.reviewedAt = null;
-      patchData.reviewedById = null;
-      patchData.rejectionReason = null;
-      if (hasData) patchData.submittedAt = new Date();
+      if (existingKyc?.status === "APPROVED") {
+        patchData.status = hasData ? "PENDING" : "NOT_SUBMITTED";
+        patchData.reviewedAt = null;
+        patchData.reviewedById = null;
+        patchData.rejectionReason = null;
+        if (hasData) patchData.submittedAt = new Date();
+      } else if (!hasData) {
+        patchData.status = "NOT_SUBMITTED";
+      }
     } else if (!hasData && existingKyc?.status !== "APPROVED") {
       patchData.status = "NOT_SUBMITTED";
     }
@@ -402,7 +420,7 @@ export async function PATCH(req: Request) {
       where: { employeeId: employee.id },
       create: {
         employeeId: employee.id,
-        status: hasData ? "PENDING" : "NOT_SUBMITTED",
+        status: "NOT_SUBMITTED",
         ...patchData,
       },
       update: {

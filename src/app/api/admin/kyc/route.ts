@@ -241,9 +241,15 @@ export async function PATCH(req: Request) {
         }
       : null;
 
-    if (action === "APPROVE" && !hasSubmittedKycData(decryptedExisting)) {
+    if (!hasSubmittedKycData(decryptedExisting)) {
       return NextResponse.json(
-        { success: false, error: "Cannot approve KYC: employee has not submitted any documents yet." },
+        {
+          success: false,
+          error:
+            action === "APPROVE"
+              ? "Cannot approve KYC: employee has not submitted any documents yet."
+              : "Cannot reject KYC: employee has not submitted any documents yet.",
+        },
         { status: 400 }
       );
     }

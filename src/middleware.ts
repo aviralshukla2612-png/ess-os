@@ -63,6 +63,7 @@ export async function middleware(req: NextRequest) {
   // Route-to-module mapping for SUB_ADMIN administrative pages
   const subAdminRouteMap: Record<string, string> = {
     "/owner": "overview",
+    "/sales": "leads",
     "/leads": "leads",
     "/quotes": "quotes",
     "/clients": "clients",

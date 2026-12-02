@@ -17,15 +17,14 @@ export default async function HomePage() {
   } else if (role === "SALES") {
     redirect("/sales");
   } else if (role === "EMPLOYEE") {
-    redirect("/attendance");
+    redirect("/employee");
   } else if (role === "SUB_ADMIN") {
     const permissions: string[] = session.user.permissions || [];
-    // Redirect to the first module the sub-admin has permission for
     const firstAllowed = SUB_ADMIN_MODULES.find((m) => permissions.includes(m.id));
     if (firstAllowed) {
       redirect(firstAllowed.href);
     } else {
-      redirect("/attendance");
+      redirect("/employee");
     }
   }
 

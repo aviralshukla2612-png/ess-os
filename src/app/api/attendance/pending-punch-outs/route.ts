@@ -43,6 +43,7 @@ export async function GET(req: Request) {
           punchOutRequestStatus: true,
           punchOutRequestedAt: true,
           punchOutApprovedById: true,
+          punchOutRejectionReason: true,
           employee: {
             select: {
               id: true,

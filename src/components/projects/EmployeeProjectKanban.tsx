@@ -68,7 +68,6 @@ const STAGES = [
   { id: "PLANNING", label: "Planning", color: "border-amber-500/30 text-amber-500 bg-amber-500/10" },
   { id: "IN_PROGRESS", label: "In Progress", color: "border-blue-500/30 text-blue-500 bg-blue-500/10" },
   { id: "ON_HOLD", label: "On Hold", color: "border-zinc-500/30 text-zinc-500 bg-zinc-500/10" },
-  { id: "INCOMPLETE", label: "Incomplete", color: "border-rose-500/30 text-rose-500 bg-rose-500/10" },
   { id: "COMPLETED", label: "Delivered / Done", color: "border-emerald-500/30 text-emerald-500 bg-emerald-500/10" },
 ];
 
@@ -414,7 +413,7 @@ export function EmployeeProjectKanban({
                           </div>
                           <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-zinc-50 dark:bg-zinc-900 rounded-full transition-all duration-300"
+                              className="h-full bg-zinc-900 dark:bg-zinc-100 rounded-full transition-all duration-300"
                               style={{ width: `${calculatedProg}%` }}
                             />
                           </div>

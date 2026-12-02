@@ -91,7 +91,12 @@ export async function GET(
           },
         },
         attendances: { orderBy: { date: "desc" }, take: 90 },
-        statusEvents: { orderBy: { startedAt: "desc" }, take: 100 },
+        statusEvents: { orderBy: { startedAt: "desc" }, take: 400 },
+        leaveRequests: {
+          where: { status: "APPROVED" },
+          orderBy: { startDate: "desc" },
+          take: 60,
+        },
         workSessions: {
           include: { project: { select: { id: true, name: true } } },
           orderBy: { startedAt: "desc" },

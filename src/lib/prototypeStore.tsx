@@ -393,12 +393,12 @@ export function PrototypeStoreProvider({ children }: { children: React.ReactNode
       const r = await fetch(apiUrl("/api/clients/import"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imported }),
+        body: JSON.stringify({ clients: imported }),
       });
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.success) {
         await fetchAllData();
-        return d.count ?? imported.length;
+        return d.importedCount ?? d.count ?? imported.length;
       }
       return 0;
     } catch {

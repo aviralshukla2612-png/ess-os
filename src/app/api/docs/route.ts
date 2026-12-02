@@ -8,7 +8,11 @@ import { z } from "zod";
 const createDocSchema = z.object({
   projectId: z.string().trim().min(1, "Project is required"),
   title: z.string().trim().min(2, "Title is required").max(200),
-  category: z.enum(["GENERAL", "ARCHITECTURE", "SPEC", "HANDOVER", "API", "RUNBOOK"]).default("GENERAL"),
+  category: z
+    .enum(["GENERAL", "SCOPE_OF_WORK", "ARCHITECTURE", "SPEC", "HANDOVER", "API", "RUNBOOK"])
+    .default("GENERAL"),
+  visibility: z.enum(["INTERNAL", "CLIENT_VISIBLE"]).default("INTERNAL"),
+  approvalStatus: z.enum(["DRAFT", "PENDING_APPROVAL"]).default("DRAFT"),
   content: z.string().trim().min(1, "Document content is required").max(50_000),
 });
 
@@ -66,7 +70,7 @@ export async function GET(req: Request) {
           updatedBy: { select: { id: true, name: true } },
           versions: {
             orderBy: { version: "desc" },
-            take: 10,
+            take: 15,
             include: { updatedBy: { select: { name: true } } },
           },
         },
@@ -82,6 +86,11 @@ export async function GET(req: Request) {
         projectCode: d.project.projectNumber,
         title: d.title,
         category: d.category,
+        visibility: d.visibility,
+        approvalStatus: d.approvalStatus,
+        approvedByName: d.approvedByName,
+        approvedAt: d.approvedAt ? d.approvedAt.toISOString() : null,
+        lockedVersion: d.lockedVersion,
         content: d.content,
         summary: d.content.slice(0, 220),
         version: `v${d.version}.0`,
@@ -144,11 +153,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
+    const visibility =
+      parsed.data.approvalStatus === "PENDING_APPROVAL" ? "CLIENT_VISIBLE" : parsed.data.visibility;
+
     const doc = await prisma.projectDocument.create({
       data: {
         projectId: project.id,
         title: parsed.data.title,
         category: parsed.data.category,
+        visibility,
+        approvalStatus: parsed.data.approvalStatus,
         content: parsed.data.content,
         version: 1,
         createdById: authRes.id,
@@ -171,7 +185,7 @@ export async function POST(req: Request) {
       entityType: "PROJECT_DOCUMENT",
       entityId: doc.id,
       projectId: project.id,
-      metadata: { title: doc.title },
+      metadata: { title: doc.title, category: doc.category, visibility: doc.visibility },
     });
 
     return NextResponse.json({ success: true, data: doc }, { status: 201 });

@@ -173,6 +173,8 @@ export default function SettingsPage() {
     if (companySaving) return;
     try {
       setCompanySaving(true);
+      const parsedGrace = Number(graceMinutes);
+      const safeGrace = Number.isNaN(parsedGrace) ? 15 : Math.max(0, Math.min(120, Math.floor(parsedGrace)));
       const res = await fetch(apiUrl("/api/settings"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -181,7 +183,7 @@ export default function SettingsPage() {
             companyName: companyName.trim() || "ESS Company",
             workStartTime,
             workEndTime,
-            graceMinutes: String(Math.max(0, Math.min(120, Number(graceMinutes) || 15))),
+            graceMinutes: String(safeGrace),
             defaultCurrency: defaultCurrency.trim() || "INR",
           },
         }),
@@ -189,7 +191,7 @@ export default function SettingsPage() {
       const json = await res.json();
       if (json.success) {
         setCompanySaved(true);
-        showToast("✓ Company settings persisted to database", "success");
+        showToast("Company settings saved.", "success");
         setTimeout(() => setCompanySaved(false), 2500);
       } else {
         showToast(json.error || "Failed to save company settings", "error");
@@ -214,10 +216,11 @@ export default function SettingsPage() {
       });
       const data = await res.json();
       if (data.success) {
+        const affected = data.affectedCount ?? data.count ?? 0;
         showToast(
           action === "START_LUNCH"
-            ? `✓ Placed ${data.count || 0} active employees onto Lunch Break`
-            : `✓ Resumed work for ${data.count || 0} employees on break`,
+            ? `Placed ${affected} active employee${affected === 1 ? "" : "s"} onto Lunch Break.`
+            : `Resumed work for ${affected} employee${affected === 1 ? "" : "s"} on break.`,
           "success"
         );
       } else {

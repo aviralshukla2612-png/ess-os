@@ -182,6 +182,7 @@ model Client {
   contacts           ClientContact[]
   clientNotes        ClientNote[]
   portalTokens       ClientPortalToken[]
+  approvals          ClientApproval[]
   invoices           Invoice[]
   projects           Project[]
   quotes             Quote[]
@@ -276,6 +277,7 @@ model Project {
   changeRequests       ChangeRequest[]
   discussions          ClientDiscussion[]
   portalTokens         ClientPortalToken[]
+  approvals            ClientApproval[]
   clientUpdates        ClientUpdate[]
   invoices             Invoice[]
   paymentMilestones    PaymentMilestone[]
@@ -315,17 +317,22 @@ model ProjectMembership {
 }
 
 model ProjectStage {
-  id                 String             @id @default(uuid())
-  projectId          String
-  name               String
-  orderIndex         Int                @default(1)
-  weight             Float              @default(10)
-  progressPercentage Float              @default(0)
-  status             String             @default("PENDING")
-  createdAt          DateTime           @default(now())
-  checklists         ProjectChecklist[]
-  project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  tasks              Task[]
+  id                    String             @id @default(uuid())
+  projectId             String
+  name                  String
+  orderIndex            Int                @default(1)
+  weight                Float              @default(10)
+  progressPercentage    Float              @default(0)
+  status                String             @default("PENDING")
+  requiresClientSignOff Boolean            @default(false)
+  signOffStatus         String             @default("NONE")
+  signedOffByName       String?
+  signedOffAt           DateTime?
+  clientFeedback        String?
+  createdAt             DateTime           @default(now())
+  checklists            ProjectChecklist[]
+  project               Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks                 Task[]
 
   @@index([projectId, orderIndex])
 }
@@ -384,20 +391,25 @@ model Task {
 }
 
 model ProjectDocument {
-  id          String            @id @default(uuid())
-  projectId   String
-  title       String
-  category    String            @default("GENERAL")
-  content     String
-  version     Int               @default(1)
-  createdById String
-  updatedById String
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  versions    DocumentVersion[]
-  updatedBy   User              @relation("DocUpdater", fields: [updatedById], references: [id])
-  createdBy   User              @relation("DocCreator", fields: [createdById], references: [id])
-  project     Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id             String            @id @default(uuid())
+  projectId      String
+  title          String
+  category       String            @default("GENERAL")
+  content        String
+  version        Int               @default(1)
+  visibility     String            @default("INTERNAL")
+  approvalStatus String            @default("DRAFT")
+  approvedByName String?
+  approvedAt     DateTime?
+  lockedVersion  Int?
+  createdById    String
+  updatedById    String
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  versions       DocumentVersion[]
+  updatedBy      User              @relation("DocUpdater", fields: [updatedById], references: [id])
+  createdBy      User              @relation("DocCreator", fields: [createdById], references: [id])
+  project        Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([projectId, updatedAt])
 }
@@ -431,42 +443,52 @@ model ProjectNote {
 }
 
 model ClientDiscussion {
-  id              String         @id @default(uuid())
-  projectId       String
-  clientContactId String?
-  date            DateTime       @default(now())
-  startTime       String?
-  endTime         String?
-  summary         String
-  discussionText  String
-  decisionsText   String?
-  actionItemsText String?
-  createdById     String
-  createdAt       DateTime       @default(now())
-  createdBy       User           @relation(fields: [createdById], references: [id])
-  clientContact   ClientContact? @relation(fields: [clientContactId], references: [id])
-  project         Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id                 String         @id @default(uuid())
+  projectId          String
+  clientContactId    String?
+  date               DateTime       @default(now())
+  startTime          String?
+  endTime            String?
+  summary            String
+  discussionText     String
+  decisionsText      String?
+  actionItemsText    String?
+  visibility         String         @default("CLIENT_VISIBLE")
+  acknowledgedByName String?
+  acknowledgedAt     DateTime?
+  createdById        String
+  createdAt          DateTime       @default(now())
+  createdBy          User           @relation(fields: [createdById], references: [id])
+  clientContact      ClientContact? @relation(fields: [clientContactId], references: [id])
+  project            Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, date])
 }
 
 model ChangeRequest {
-  id                  String    @id @default(uuid())
-  requestNumber       String    @unique
-  projectId           String
-  requestedBy         String
-  source              String    @default("CLIENT")
-  originalRequirement String
-  requestedChange     String
-  reason              String?
-  technicalImpact     String?
-  timelineImpactDays  Int       @default(0)
-  costImpactAmount    Float     @default(0)
-  estimatedHours      Float     @default(0)
-  status              String    @default("DRAFT")
-  approvedById        String?
-  approvedAt          DateTime?
-  createdAt           DateTime  @default(now())
-  approvedBy          User?     @relation("ChangeApprover", fields: [approvedById], references: [id])
-  project             Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id                    String    @id @default(uuid())
+  requestNumber         String    @unique
+  projectId             String
+  requestedBy           String
+  source                String    @default("CLIENT")
+  originalRequirement   String
+  requestedChange       String
+  reason                String?
+  technicalImpact       String?
+  timelineImpactDays    Int       @default(0)
+  costImpactAmount      Float     @default(0)
+  estimatedHours        Float     @default(0)
+  status                String    @default("DRAFT")
+  approvedById          String?
+  approvedAt            DateTime?
+  clientRespondedByName String?
+  clientRespondedAt     DateTime?
+  clientDecisionNote    String?
+  createdAt             DateTime  @default(now())
+  approvedBy            User?     @relation("ChangeApprover", fields: [approvedById], references: [id])
+  project               Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
 }
 
 model Employee {
@@ -521,19 +543,20 @@ model EmployeeKyc {
 }
 
 model Attendance {
-  id                    String    @id @default(uuid())
-  employeeId            String
-  date                  DateTime  @default(now())
-  dateKey               String?
-  punchIn               DateTime
-  punchOut              DateTime?
-  status                String    @default("PRESENT")
-  totalMinutes          Int?      @default(0)
-  punchOutReason        String?
-  punchOutRequestStatus String?
-  punchOutRequestedAt   DateTime?
-  punchOutApprovedById  String?
-  employee              Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  id                      String    @id @default(uuid())
+  employeeId              String
+  date                    DateTime  @default(now())
+  dateKey                 String?
+  punchIn                 DateTime
+  punchOut                DateTime?
+  status                  String    @default("PRESENT")
+  totalMinutes            Int?      @default(0)
+  punchOutReason          String?
+  punchOutRequestStatus   String?
+  punchOutRequestedAt     DateTime?
+  punchOutApprovedById    String?
+  punchOutRejectionReason String?
+  employee                Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
   @@unique([employeeId, dateKey])
   @@index([employeeId, date])
@@ -589,20 +612,26 @@ model PaymentMilestone {
 }
 
 model Invoice {
-  id            String   @id @default(uuid())
-  invoiceNumber String   @unique
-  projectId     String
-  clientId      String
-  issueDate     DateTime @default(now())
-  dueDate       DateTime
-  totalAmount   Float
-  taxAmount     Float    @default(0)
-  grandTotal    Float
-  status        String   @default("UNPAID")
-  itemsJson     String   @default("[]")
-  createdAt     DateTime @default(now())
-  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id                   String    @id @default(uuid())
+  invoiceNumber        String    @unique
+  projectId            String
+  clientId             String
+  issueDate            DateTime  @default(now())
+  dueDate              DateTime
+  totalAmount          Float
+  taxRate              Float     @default(18)
+  taxAmount            Float     @default(0)
+  grandTotal           Float
+  paidAmount           Float     @default(0)
+  paidAt               DateTime?
+  paymentMethod        String?
+  transactionReference String?
+  notes                String?
+  status               String    @default("UNPAID")
+  itemsJson            String    @default("[]")
+  createdAt            DateTime  @default(now())
+  client               Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  project              Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([clientId])
   @@index([projectId])
@@ -611,17 +640,45 @@ model Invoice {
 }
 
 model ClientPortalToken {
-  id        String   @id @default(uuid())
-  clientId  String
-  projectId String
-  token     String   @unique
-  expiresAt DateTime
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  id             String    @id @default(uuid())
+  clientId       String
+  projectId      String
+  token          String    @unique
+  label          String?
+  expiresAt      DateTime
+  isActive       Boolean   @default(true)
+  lastAccessedAt DateTime?
+  accessCount    Int       @default(0)
+  createdAt      DateTime  @default(now())
+  project        Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  client         Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@index([clientId, projectId, isActive])
+}
+
+model ClientApproval {
+  id            String   @id @default(uuid())
+  projectId     String
+  clientId      String
+  portalTokenId String?
+  entityType    String
+  entityId      String
+  entityTitle   String
+  entityVersion Int?
+  decision      String
+  signerName    String
+  signerEmail   String
+  notes         String?
+  contentSha256 String
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([entityType, entityId])
+  @@index([clientId, createdAt])
 }
 
 model ClientUpdate {
@@ -632,7 +689,7 @@ model ClientUpdate {
   content      String
   blockers     String?
   healthStatus String   @default("ON_TRACK")
-  visibility   String   @default("CLIENT_VISIBLE")
+  visibility   String   @default("INTERNAL")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @default(now()) @updatedAt
   author       User     @relation(fields: [authorId], references: [id])

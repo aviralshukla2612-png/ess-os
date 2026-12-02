@@ -13,18 +13,32 @@ export async function GET(req: Request) {
     const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 50, 100);
     const search = (searchParams.get("search") || "").trim();
     const status = searchParams.get("status") || "ALL";
+    const leadId = (searchParams.get("leadId") || "").trim();
+    const clientId = (searchParams.get("clientId") || "").trim();
 
     const where: any = {};
     if (authRes.activeRole === "SALES") {
-      where.createdById = authRes.id;
+      where.OR = [
+        { createdById: authRes.id },
+        { lead: { assignedSalespersonId: authRes.id } },
+        { client: { createdById: authRes.id } },
+      ];
     }
     if (status !== "ALL") where.status = status;
+    if (leadId) where.leadId = leadId;
+    if (clientId) where.clientId = clientId;
     if (search) {
-      where.OR = [
+      const searchCond = [
         { quoteNumber: { contains: search } },
         { clientName: { contains: search } },
         { title: { contains: search } },
       ];
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, { OR: searchCond }];
+        delete where.OR;
+      } else {
+        where.OR = searchCond;
+      }
     }
 
     const [total, quotes] = await Promise.all([
@@ -36,6 +50,7 @@ export async function GET(req: Request) {
         orderBy: { createdAt: "desc" },
         include: {
           createdBy: { select: { id: true, name: true } },
+          lead: { select: { id: true, leadNumber: true, companyName: true } },
         },
       }),
     ]);
@@ -50,6 +65,9 @@ export async function GET(req: Request) {
       return {
         id: q.id,
         quoteNumber: q.quoteNumber,
+        leadId: q.leadId,
+        leadNumber: q.lead?.leadNumber || null,
+        clientId: q.clientId,
         clientName: q.clientName,
         title: q.title,
         items,
@@ -91,6 +109,37 @@ export async function POST(req: Request) {
     }
 
     const data = parsed.data;
+
+    // Verify ownership if linking to an existing Lead or Client
+    if (data.leadId) {
+      const lead = await prisma.lead.findUnique({
+        where: { id: data.leadId },
+        select: { id: true, assignedSalespersonId: true, createdById: true },
+      });
+      if (!lead) {
+        return NextResponse.json({ success: false, error: "Linked lead not found" }, { status: 404 });
+      }
+      if (
+        authRes.activeRole === "SALES" &&
+        lead.assignedSalespersonId !== authRes.id &&
+        lead.createdById !== authRes.id
+      ) {
+        return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+      }
+    }
+    if (data.clientId) {
+      const client = await prisma.client.findUnique({
+        where: { id: data.clientId },
+        select: { id: true, createdById: true },
+      });
+      if (!client) {
+        return NextResponse.json({ success: false, error: "Linked client not found" }, { status: 404 });
+      }
+      if (authRes.activeRole === "SALES" && client.createdById !== authRes.id) {
+        return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+      }
+    }
+
     const subtotalPaise = data.items.reduce(
       (sum, item) => sum + Math.round(item.qty * item.rate * 100),
       0
@@ -120,12 +169,34 @@ export async function POST(req: Request) {
       },
     });
 
+    if (created.leadId) {
+      await prisma.leadActivity
+        .create({
+          data: {
+            leadId: created.leadId,
+            actorId: authRes.id,
+            action: "QUOTE_CREATED",
+            detailsJson: JSON.stringify({
+              text: `Created proposal ${quoteNumber} (₹${created.grandTotal.toLocaleString("en-IN")})`,
+              author: authRes.name,
+              quoteId: created.id,
+            }),
+          },
+        })
+        .catch(() => {});
+    }
+
     await logActivityEvent({
       eventType: "QUOTE_CREATED",
       actorId: authRes.id,
       entityType: "QUOTE",
       entityId: created.id,
-      metadata: { quoteNumber, clientName: created.clientName, grandTotal: created.grandTotal },
+      metadata: {
+        quoteNumber,
+        leadId: created.leadId,
+        clientName: created.clientName,
+        grandTotal: created.grandTotal,
+      },
     });
 
     return NextResponse.json(

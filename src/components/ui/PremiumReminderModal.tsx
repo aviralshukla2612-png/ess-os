@@ -15,7 +15,7 @@ import {
   Utensils,
   Briefcase,
 } from "lucide-react";
-import { BASE_PATH } from "@/lib/config";
+import { BrandLogo } from "@/components/ui/BrandLogo";
 
 export type ReminderType =
   | "LUNCH"
@@ -182,14 +182,7 @@ export function PremiumReminderModal({
                 </div>
                 <div>
                   <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                    <img
-                      src={`${BASE_PATH}/ess-logo.png`}
-                      alt="ESS OS"
-                      className="w-3.5 h-3.5 object-contain"
-                      onError={(e) => {
-                        (e.target as HTMLElement).style.display = "none";
-                      }}
-                    />
+                    <BrandLogo size="xs" alt="ESS OS" />
                     <span>ESS OS Alert</span>
                   </div>
                   <h2 className="text-[15px] font-semibold text-zinc-950 dark:text-zinc-50 mt-0.5">

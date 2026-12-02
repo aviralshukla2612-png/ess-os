@@ -130,10 +130,18 @@ export default function AuditPage() {
             >
               <option value="ALL">All Entities</option>
               <option value="USER">Users &amp; Auth</option>
+              <option value="EMPLOYEE">Employees</option>
+              <option value="ATTENDANCE">Attendance</option>
+              <option value="LEAVE_REQUEST">Leave Requests</option>
               <option value="KYC">KYC</option>
               <option value="LEAD">Leads</option>
               <option value="CLIENT">Clients</option>
+              <option value="CLIENT_WEBSITE">Client Websites</option>
               <option value="PROJECT">Projects</option>
+              <option value="PROJECT_DOCUMENT">Scope &amp; Docs</option>
+              <option value="CHANGE_REQUEST">Change Requests</option>
+              <option value="CLIENT_APPROVAL">Client Sign-Offs</option>
+              <option value="PORTAL_TOKEN">Portal Tokens</option>
               <option value="INVOICE">Invoices</option>
               <option value="QUOTE">Quotes</option>
               <option value="SYSTEM_SETTING">Settings</option>

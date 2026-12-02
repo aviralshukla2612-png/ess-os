@@ -36,12 +36,22 @@ export async function POST(
     }
 
     const actorId = authRes.id;
+    const ownerId = lead.assignedSalespersonId || lead.createdById || actorId;
 
-    // Atomic transaction with conditional status guard eliminates TOCTOU duplicate conversions
+    // Atomic claim guarded on `convertedClientId: null` (NOT `status !== "WON"`!)
+    // so leads dragged to the WON column on Kanban can be cleanly converted without TOCTOU races.
     const result = await prisma.$transaction(async (tx) => {
+      const pendingClientId = crypto.randomUUID();
       const claimed = await tx.lead.updateMany({
-        where: { id: lead.id, status: { notIn: ["WON", "LOST"] } },
-        data: { status: "WON" },
+        where: {
+          id: lead.id,
+          convertedClientId: null,
+          status: { not: "LOST" },
+        },
+        data: {
+          status: "WON",
+          convertedClientId: pendingClientId,
+        },
       });
 
       if (claimed.count === 0) {
@@ -50,12 +60,14 @@ export async function POST(
         if (currentLead?.convertedClientId) {
           existingClient = await tx.client.findUnique({
             where: { id: currentLead.convertedClientId },
-            include: { projects: true },
-          });
-        } else if (currentLead?.email) {
-          existingClient = await tx.client.findFirst({
-            where: { email: currentLead.email },
-            include: { projects: true },
+            include: {
+              projects: { orderBy: { createdAt: "desc" }, take: 1 },
+              portalTokens: {
+                where: { isActive: true, expiresAt: { gt: new Date() } },
+                orderBy: { createdAt: "desc" },
+                take: 1,
+              },
+            },
           });
         }
         return {
@@ -63,6 +75,7 @@ export async function POST(
           lead: currentLead || lead,
           client: existingClient,
           project: existingClient?.projects[0] || null,
+          portalToken: existingClient?.portalTokens[0]?.token || null,
         };
       }
 
@@ -71,16 +84,22 @@ export async function POST(
       const uniqueClientCode = `CLT-${suffix}`;
       const uniquePrjCode = `PRJ-${new Date().getFullYear()}-${suffix}`;
       const dealValue = Math.max(0, lead.expectedValue || lead.estimatedBudget || 0);
+      const gstNumber = lead.description?.startsWith("GST: ")
+        ? lead.description.replace("GST: ", "").trim()
+        : null;
 
       const newClient = await tx.client.create({
         data: {
+          id: pendingClientId,
           clientNumber: uniqueClientCode,
           companyName: company,
           email: lead.email || `client-${suffix}@placeholder.local`,
           phone: lead.mobile,
-          totalBusiness: dealValue,
-          outstandingBalance: dealValue,
-          createdById: actorId,
+          taxId: gstNumber,
+          notes: lead.remarks || null,
+          totalBusiness: 0,
+          outstandingBalance: 0,
+          createdById: ownerId,
           contacts: {
             create: [
               {
@@ -101,16 +120,31 @@ export async function POST(
           projectNumber: uniquePrjCode,
           name: `${company} — ${lead.interestedService || "Core Delivery"}`,
           clientId: newClient.id,
+          scopeText: lead.interestedService || null,
           contractValue: dealValue,
           status: "PLANNING",
           priority: lead.priority === "HOT" ? "HIGH" : lead.priority || "MEDIUM",
           progressPercentage: 0,
           createdById: actorId,
+          stages: {
+            create: [
+              { name: "1. Discovery & Scope Sign-Off", orderIndex: 1, weight: 15, status: "IN_PROGRESS", requiresClientSignOff: true, signOffStatus: "NONE" },
+              { name: "2. UI/UX Design & Prototype", orderIndex: 2, weight: 20, status: "PENDING", requiresClientSignOff: true, signOffStatus: "NONE" },
+              { name: "3. Core Engineering & Integration", orderIndex: 3, weight: 45, status: "PENDING", requiresClientSignOff: false, signOffStatus: "NONE" },
+              { name: "4. QA, Staging UAT & Handover", orderIndex: 4, weight: 20, status: "PENDING", requiresClientSignOff: true, signOffStatus: "NONE" },
+            ],
+          },
         },
         include: { client: true },
       });
 
-      // Generate real CSPRNG Client Portal Token automatically
+      // Attach any existing Quotes created for this Lead directly to the new Client
+      await tx.quote.updateMany({
+        where: { leadId: lead.id, clientId: null },
+        data: { clientId: newClient.id },
+      });
+
+      // Generate cryptographically secure 256-bit Client Portal Token automatically
       const portalToken = crypto.randomBytes(32).toString("base64url");
       await tx.clientPortalToken.create({
         data: {
@@ -122,9 +156,20 @@ export async function POST(
         },
       });
 
-      const updatedLead = await tx.lead.update({
-        where: { id: lead.id },
-        data: { convertedClientId: newClient.id },
+      const updatedLead = await tx.lead.findUnique({ where: { id: lead.id } });
+
+      await tx.leadActivity.create({
+        data: {
+          leadId: lead.id,
+          actorId,
+          action: "LEAD_CONVERTED",
+          detailsJson: JSON.stringify({
+            text: `Converted to Client ${newClient.companyName} (${newClient.clientNumber}) & Project ${newProject.projectNumber}`,
+            author: authRes.name,
+            clientId: newClient.id,
+            projectId: newProject.id,
+          }),
+        },
       });
 
       await tx.activityEvent.create({
@@ -146,7 +191,7 @@ export async function POST(
 
       return {
         alreadyConverted: false as const,
-        lead: updatedLead,
+        lead: updatedLead || lead,
         client: newClient,
         project: newProject,
         portalToken,
@@ -157,12 +202,13 @@ export async function POST(
       success: true,
       alreadyConverted: result.alreadyConverted,
       message: result.alreadyConverted
-        ? "Lead is already converted to WON stage"
+        ? "Lead is already converted to a Client account"
         : "Lead converted to Client and Project successfully",
       data: {
         lead: result.lead,
         client: result.client,
         project: result.project,
+        portalToken: result.portalToken,
       },
     });
   } catch (error) {

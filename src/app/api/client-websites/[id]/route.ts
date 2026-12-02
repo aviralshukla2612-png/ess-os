@@ -26,6 +26,13 @@ export async function GET(
       return NextResponse.json({ success: false, error: "Record not found" }, { status: 404 });
     }
 
+    if (authRes.activeRole === "SALES" && website.createdById !== authRes.id) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You can only view website records you created" },
+        { status: 403 }
+      );
+    }
+
     return NextResponse.json({ success: true, data: website });
   } catch (error) {
     console.error("GET /api/client-websites/[id] error:", error);

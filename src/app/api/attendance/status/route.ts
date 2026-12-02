@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
-import { hasAdminAttendanceAccess } from "@/lib/attendance/attendanceService";
-import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { hasAdminAttendanceAccess, getAttendanceShiftConfig } from "@/lib/attendance/attendanceService";
+import { getISTDayRange, isNonPenaltyBreak } from "@/lib/attendance/dateUtils";
+import { formatBreakLabel } from "@/lib/attendance/types";
 
 export async function GET(req: NextRequest) {
   const authRes = await requireAuth();
@@ -16,7 +17,6 @@ export async function GET(req: NextRequest) {
     const employeeIdParam = req.nextUrl.searchParams.get("employeeId")?.trim();
     const isAdmin = hasAdminAttendanceAccess(authRes);
 
-    // Resolve target employee without leaking existence to unauthorized callers
     let employee: { id: string; userId: string } | null = null;
     if (!employeeIdParam) {
       employee = await prisma.employee.findFirst({
@@ -47,6 +47,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Employee not found" }, { status: 404 });
     }
 
+    const [shiftCfg] = await Promise.all([getAttendanceShiftConfig()]);
     const { startOfDay, endOfDay, dateKey } = getISTDayRange();
 
     const attendance = await prisma.attendance.findFirst({
@@ -58,7 +59,13 @@ export async function GET(req: NextRequest) {
     });
 
     if (!attendance) {
-      return NextResponse.json({ success: true, data: { status: "NOT_PUNCHED_IN" } });
+      return NextResponse.json({
+        success: true,
+        data: {
+          status: "NOT_PUNCHED_IN",
+          requiredWorkSeconds: shiftCfg.requiredWorkSeconds,
+        },
+      });
     }
 
     const events = await prisma.employeeStatusEvent.findMany({
@@ -69,10 +76,17 @@ export async function GET(req: NextRequest) {
       orderBy: { startedAt: "asc" },
     });
 
-    // Cap open events cleanly at attendance.punchOut once shift is completed
-    const ceilingMs = attendance.punchOut ? new Date(attendance.punchOut).getTime() : Date.now();
+    const isPendingEarlyOut = !attendance.punchOut && attendance.punchOutRequestStatus === "PENDING";
+
+    // Freeze time calculation at punchOut OR punchOutRequestedAt while early punch-out is pending approval
+    const ceilingMs = attendance.punchOut
+      ? new Date(attendance.punchOut).getTime()
+      : isPendingEarlyOut && attendance.punchOutRequestedAt
+      ? new Date(attendance.punchOutRequestedAt).getTime()
+      : Date.now();
+
     let serverWorkSeconds = 0;
-    let serverBreakSeconds = 0;
+    let serverBreakSeconds = 0; // Lunch + Tea + Personal (counts toward 55m allowance)
     let usedLunchSeconds = 0;
     let usedTeaSeconds = 0;
     let usedCallSeconds = 0;
@@ -97,16 +111,20 @@ export async function GET(req: NextRequest) {
         const effectiveStart = Math.max(start, lastBreakEnd);
         if (end > effectiveStart) {
           const dedupSec = Math.floor((end - effectiveStart) / 1000);
-          serverBreakSeconds += dedupSec;
           lastBreakEnd = end;
 
+          const nonPenalty = isNonPenaltyBreak(ev.statusType, ev.notes);
           const notesOrType = `${ev.notes || ""} ${ev.statusType || ""}`.toLowerCase();
-          if (notesOrType.includes("lunch") || ev.statusType === "LUNCH") {
-            usedLunchSeconds += dedupSec;
-          } else if (notesOrType.includes("tea") || ev.statusType === "TEA") {
-            usedTeaSeconds += dedupSec;
-          } else if (notesOrType.includes("call") || ev.statusType === "CLIENT_CALL") {
+
+          if (nonPenalty) {
             usedCallSeconds += dedupSec;
+          } else {
+            serverBreakSeconds += dedupSec;
+            if (notesOrType.includes("lunch") || ev.statusType === "LUNCH") {
+              usedLunchSeconds += dedupSec;
+            } else if (notesOrType.includes("tea") || ev.statusType === "TEA") {
+              usedTeaSeconds += dedupSec;
+            }
           }
         }
       }
@@ -115,10 +133,18 @@ export async function GET(req: NextRequest) {
     const latestOpenEvent = [...events].reverse().find((e) => !e.endedAt);
 
     let finalStatus: string;
+    let activeBreakType: string | null = null;
     if (attendance.punchOut) {
       finalStatus = "DAY_COMPLETE";
+    } else if (isPendingEarlyOut) {
+      finalStatus = "PUNCH_OUT_PENDING";
     } else if (latestOpenEvent) {
-      finalStatus = latestOpenEvent.statusType === "WORKING" ? "WORKING" : "ON_BREAK";
+      if (latestOpenEvent.statusType === "WORKING") {
+        finalStatus = "WORKING";
+      } else {
+        finalStatus = "ON_BREAK";
+        activeBreakType = formatBreakLabel(latestOpenEvent.statusType, latestOpenEvent.notes);
+      }
     } else {
       finalStatus = "WORKING";
     }
@@ -127,9 +153,14 @@ export async function GET(req: NextRequest) {
       success: true,
       data: {
         status: finalStatus,
+        activeBreakType,
         punchOutRequestStatus: attendance.punchOutRequestStatus,
+        punchOutRequestedAt: attendance.punchOutRequestedAt,
+        punchOutReason: attendance.punchOutReason,
+        punchOutRejectionReason: attendance.punchOutRejectionReason,
         punchOut: attendance.punchOut,
         punchIn: attendance.punchIn,
+        requiredWorkSeconds: shiftCfg.requiredWorkSeconds,
         workSeconds: serverWorkSeconds,
         breakSeconds: serverBreakSeconds,
         usedLunchSeconds,

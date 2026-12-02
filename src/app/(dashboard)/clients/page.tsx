@@ -111,14 +111,14 @@ export default function ClientsPage() {
     const res = await fetch(apiUrl("/api/clients/import"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ imported: rows }),
+      body: JSON.stringify({ clients: rows }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json.success) {
       throw new Error(json.error || "Failed to import clients");
     }
 
-    showToast(`Imported ${json.count ?? rows.length} clients successfully.`, "success");
+    showToast(`Imported ${json.importedCount ?? json.count ?? rows.length} clients successfully.`, "success");
     fetchClients();
   };
 

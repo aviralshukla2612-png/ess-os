@@ -8,8 +8,11 @@ import {
   Send,
   Trash2,
   CheckCircle2,
+  XCircle,
   Search,
   RefreshCw,
+  Edit2,
+  Receipt,
 } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import { BottomSheet } from "@/components/ui/BottomSheet";
@@ -26,6 +29,9 @@ interface QuoteLineItem {
 interface QuoteRecord {
   id: string;
   quoteNumber: string;
+  leadId: string | null;
+  leadNumber: string | null;
+  clientId: string | null;
   clientName: string;
   title: string;
   items: Array<{ description: string; qty: number; rate: number }>;
@@ -40,9 +46,32 @@ interface QuoteRecord {
   createdAt: string;
 }
 
+interface ClientOption {
+  id: string;
+  companyName: string;
+}
+
+interface LeadOption {
+  id: string;
+  leadNumber?: string;
+  companyName?: string;
+  clientName?: string;
+}
+
+interface ProjectOption {
+  id: string;
+  name: string;
+  clientId?: string;
+  clientName?: string;
+}
+
 export default function QuotesPage() {
   const { showToast } = useToast();
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [editingQuote, setEditingQuote] = useState<QuoteRecord | null>(null);
+  const [linkedRef, setLinkedRef] = useState("");
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [clientName, setClientName] = useState("");
   const [quoteTitle, setQuoteTitle] = useState("");
   const [taxRate, setTaxRate] = useState(18);
@@ -51,8 +80,12 @@ export default function QuotesPage() {
 
   const [items, setItems] = useState<QuoteLineItem[]>([
     { id: "1", description: "UI/UX Design & Design System", qty: 1, rate: 75000 },
-    { id: "2", description: "Frontend & Backend API Development", qty: 1, rate: 150000 },
+    { id: "2", description: "Frontend & Backend Development", qty: 1, rate: 150000 },
   ]);
+
+  const [clients, setClients] = useState<ClientOption[]>([]);
+  const [leads, setLeads] = useState<LeadOption[]>([]);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
 
   const [quotesList, setQuotesList] = useState<QuoteRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,6 +93,12 @@ export default function QuotesPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [deleteTarget, setDeleteTarget] = useState<QuoteRecord | null>(null);
+
+  // Convert Accepted Quote to Invoice Sheet
+  const [invoiceFromQuote, setInvoiceFromQuote] = useState<QuoteRecord | null>(null);
+  const [invoiceProjectId, setInvoiceProjectId] = useState("");
+  const [invoiceDueDate, setInvoiceDueDate] = useState("");
+  const [creatingInvoice, setCreatingInvoice] = useState(false);
 
   const fetchQuotes = useCallback(async () => {
     try {
@@ -84,9 +123,107 @@ export default function QuotesPage() {
     fetchQuotes();
   }, [fetchQuotes]);
 
+  useEffect(() => {
+    Promise.allSettled([
+      fetch(apiUrl("/api/clients?limit=100")).then((r) => (r.ok ? r.json() : null)),
+      fetch(apiUrl("/api/leads?limit=100")).then((r) => (r.ok ? r.json() : null)),
+      fetch(apiUrl("/api/projects?limit=100")).then((r) => (r.ok ? r.json() : null)),
+    ]).then(([cRes, lRes, pRes]) => {
+      if (cRes.status === "fulfilled" && cRes.value?.success && Array.isArray(cRes.value.data)) {
+        setClients(
+          cRes.value.data.map((c: { id: string; companyName: string }) => ({
+            id: c.id,
+            companyName: c.companyName,
+          }))
+        );
+      }
+      if (lRes.status === "fulfilled" && lRes.value?.success && Array.isArray(lRes.value.data)) {
+        setLeads(
+          lRes.value.data.map(
+            (l: { id: string; leadNumber?: string; companyName?: string; clientName?: string }) => ({
+              id: l.id,
+              leadNumber: l.leadNumber,
+              companyName: l.companyName || l.clientName || "Lead",
+            })
+          )
+        );
+      }
+      if (pRes.status === "fulfilled" && pRes.value?.success && Array.isArray(pRes.value.data)) {
+        setProjects(
+          pRes.value.data.map(
+            (p: { id: string; name: string; clientId?: string; clientName?: string }) => ({
+              id: p.id,
+              name: p.name,
+              clientId: p.clientId,
+              clientName: p.clientName,
+            })
+          )
+        );
+      }
+    });
+  }, []);
+
   const subtotal = items.reduce((sum, item) => sum + item.qty * item.rate, 0);
   const taxAmount = (subtotal * taxRate) / 100;
   const grandTotal = subtotal + taxAmount;
+
+  const openCreateSheet = () => {
+    setEditingQuote(null);
+    setLinkedRef("");
+    setSelectedClientId(null);
+    setSelectedLeadId(null);
+    setClientName("");
+    setQuoteTitle("");
+    setTaxRate(18);
+    setNotes("");
+    setItems([
+      { id: "1", description: "UI/UX Design & Design System", qty: 1, rate: 75000 },
+      { id: "2", description: "Frontend & Backend Development", qty: 1, rate: 150000 },
+    ]);
+    setIsEditorOpen(true);
+  };
+
+  const openEditSheet = (q: QuoteRecord) => {
+    setEditingQuote(q);
+    setLinkedRef(q.clientId ? `client:${q.clientId}` : q.leadId ? `lead:${q.leadId}` : "");
+    setSelectedClientId(q.clientId);
+    setSelectedLeadId(q.leadId);
+    setClientName(q.clientName);
+    setQuoteTitle(q.title);
+    setTaxRate(q.taxRate ?? 18);
+    setNotes(q.notes || "");
+    setItems(
+      q.items.length > 0
+        ? q.items.map((item, idx) => ({
+            id: `${Date.now()}-${idx}`,
+            description: item.description,
+            qty: item.qty,
+            rate: item.rate,
+          }))
+        : [{ id: "1", description: "Deliverable Item", qty: 1, rate: 0 }]
+    );
+    setIsEditorOpen(true);
+  };
+
+  const handleLinkedRefChange = (val: string) => {
+    setLinkedRef(val);
+    if (val.startsWith("client:")) {
+      const cid = val.slice(7);
+      const found = clients.find((c) => c.id === cid);
+      setSelectedClientId(cid);
+      setSelectedLeadId(null);
+      if (found) setClientName(found.companyName);
+    } else if (val.startsWith("lead:")) {
+      const lid = val.slice(5);
+      const found = leads.find((l) => l.id === lid);
+      setSelectedLeadId(lid);
+      setSelectedClientId(null);
+      if (found?.companyName) setClientName(found.companyName);
+    } else {
+      setSelectedClientId(null);
+      setSelectedLeadId(null);
+    }
+  };
 
   const handleAddItem = () => {
     setItems((prev) => [
@@ -100,44 +237,53 @@ export default function QuotesPage() {
     setItems((prev) => prev.filter((i) => i.id !== id));
   };
 
-  const handleCreateQuote = async (e: React.FormEvent) => {
+  const handleSaveQuote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
 
     setSubmitting(true);
     try {
-      const res = await fetch(apiUrl("/api/quotes"), {
-        method: "POST",
+      const url = editingQuote ? apiUrl(`/api/quotes/${editingQuote.id}`) : apiUrl("/api/quotes");
+      const method = editingQuote ? "PATCH" : "POST";
+
+      const payload: Record<string, unknown> = {
+        clientName: clientName.trim(),
+        title: quoteTitle.trim(),
+        taxRate,
+        notes: notes.trim() || undefined,
+        items: items.map((i) => ({
+          description: i.description.trim(),
+          qty: Number(i.qty) || 1,
+          rate: Number(i.rate) || 0,
+        })),
+      };
+      if (!editingQuote) {
+        if (selectedClientId) payload.clientId = selectedClientId;
+        if (selectedLeadId) payload.leadId = selectedLeadId;
+      }
+
+      const res = await fetch(url, {
+        method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          clientName: clientName.trim(),
-          title: quoteTitle.trim(),
-          taxRate,
-          notes: notes.trim() || undefined,
-          items: items.map((i) => ({
-            description: i.description.trim(),
-            qty: Number(i.qty) || 1,
-            rate: Number(i.rate) || 0,
-          })),
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to save proposal");
       }
       showToast(
-        `Proposal ${json.data?.quoteNumber} saved (₹${Number(
-          json.data?.grandTotal || grandTotal
-        ).toLocaleString("en-IN")}).`,
+        editingQuote
+          ? `Proposal ${editingQuote.quoteNumber} updated.`
+          : `Proposal ${json.data?.quoteNumber} saved (₹${Number(
+              json.data?.grandTotal || grandTotal
+            ).toLocaleString("en-IN")}).`,
         "success"
       );
-      setIsCreateOpen(false);
-      setClientName("");
-      setQuoteTitle("");
-      setNotes("");
+      setIsEditorOpen(false);
+      setEditingQuote(null);
       fetchQuotes();
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : "Failed to create proposal", "error");
+      showToast(err instanceof Error ? err.message : "Failed to save proposal", "error");
     } finally {
       setSubmitting(false);
     }
@@ -175,6 +321,51 @@ export default function QuotesPage() {
     }
   };
 
+  const openConvertToInvoice = (q: QuoteRecord) => {
+    setInvoiceFromQuote(q);
+    const matchingProject = projects.find(
+      (p) =>
+        (q.clientId && p.clientId === q.clientId) ||
+        (p.clientName && p.clientName.toLowerCase() === q.clientName.toLowerCase())
+    );
+    setInvoiceProjectId(matchingProject?.id || projects[0]?.id || "");
+    const due = new Date(Date.now() + 15 * 86_400_000).toISOString().split("T")[0];
+    setInvoiceDueDate(due);
+  };
+
+  const handleCreateInvoiceFromQuote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invoiceFromQuote || !invoiceProjectId || creatingInvoice) return;
+    setCreatingInvoice(true);
+    try {
+      const res = await fetch(apiUrl("/api/finance"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: invoiceProjectId,
+          title: `${invoiceFromQuote.title} (${invoiceFromQuote.quoteNumber})`,
+          amount: invoiceFromQuote.subtotal,
+          taxRate: invoiceFromQuote.taxRate,
+          dueDate: invoiceDueDate,
+          notes: `Generated from accepted proposal ${invoiceFromQuote.quoteNumber}.`,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to create invoice");
+      }
+      showToast(
+        `Invoice ${json.data?.invoiceNumber} created from ${invoiceFromQuote.quoteNumber}.`,
+        "success"
+      );
+      setInvoiceFromQuote(null);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Could not create invoice", "error");
+    } finally {
+      setCreatingInvoice(false);
+    }
+  };
+
   return (
     <div className="space-y-6 pb-10">
       <PageHeader
@@ -183,7 +374,7 @@ export default function QuotesPage() {
         actions={
           <button
             type="button"
-            onClick={() => setIsCreateOpen(true)}
+            onClick={openCreateSheet}
             className="h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium text-xs transition-colors inline-flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -272,7 +463,7 @@ export default function QuotesPage() {
             </p>
             <button
               type="button"
-              onClick={() => setIsCreateOpen(true)}
+              onClick={openCreateSheet}
               className="h-8 px-3 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium inline-flex items-center gap-1.5"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -305,6 +496,11 @@ export default function QuotesPage() {
                     >
                       {q.status}
                     </span>
+                    {q.leadNumber && (
+                      <span className="text-[11px] font-mono text-zinc-500">
+                        Lead {q.leadNumber}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">
                     {q.title}
@@ -316,8 +512,8 @@ export default function QuotesPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 shrink-0">
-                  <div className="font-semibold text-base tabular-nums text-zinc-950 dark:text-zinc-50 mr-2">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="font-semibold text-base tabular-nums text-zinc-950 dark:text-zinc-50 mr-1">
                     ₹{q.grandTotal.toLocaleString("en-IN")}
                   </div>
 
@@ -329,6 +525,17 @@ export default function QuotesPage() {
                     <Download className="w-3.5 h-3.5 text-zinc-500" />
                     <span>PDF</span>
                   </a>
+
+                  {q.status !== "ACCEPTED" && (
+                    <button
+                      type="button"
+                      onClick={() => openEditSheet(q)}
+                      className="h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 font-medium text-xs inline-flex items-center gap-1"
+                    >
+                      <Edit2 className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>Edit</span>
+                    </button>
+                  )}
 
                   {q.status === "DRAFT" && (
                     <button
@@ -342,13 +549,34 @@ export default function QuotesPage() {
                   )}
 
                   {q.status === "SENT" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStatus(q, "ACCEPTED")}
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs transition-colors inline-flex items-center gap-1.5"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Accepted</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStatus(q, "REJECTED")}
+                        className="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 font-medium text-xs inline-flex items-center gap-1"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Declined</span>
+                      </button>
+                    </>
+                  )}
+
+                  {q.status === "ACCEPTED" && projects.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => handleUpdateStatus(q, "ACCEPTED")}
-                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs transition-colors inline-flex items-center gap-1.5"
+                      onClick={() => openConvertToInvoice(q)}
+                      className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs transition-colors inline-flex items-center gap-1.5"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Mark Accepted</span>
+                      <Receipt className="w-3.5 h-3.5" />
+                      <span>Create Invoice</span>
                     </button>
                   )}
 
@@ -367,14 +595,47 @@ export default function QuotesPage() {
         )}
       </div>
 
-      {/* Create Proposal Sheet */}
+      {/* Create / Edit Proposal Sheet */}
       <BottomSheet
-        isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
-        title="New Commercial Proposal"
+        isOpen={isEditorOpen}
+        onClose={() => setIsEditorOpen(false)}
+        title={editingQuote ? `Edit Proposal — ${editingQuote.quoteNumber}` : "New Commercial Proposal"}
         subtitle="Itemized pricing with automatic GST calculation."
       >
-        <form onSubmit={handleCreateQuote} className="space-y-4 text-xs">
+        <form onSubmit={handleSaveQuote} className="space-y-4 text-xs">
+          {!editingQuote && (clients.length > 0 || leads.length > 0) && (
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+                Link Existing Client or Lead (Optional)
+              </label>
+              <select
+                value={linkedRef}
+                onChange={(e) => handleLinkedRefChange(e.target.value)}
+                className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600"
+              >
+                <option value="">Manual prospect entry...</option>
+                {clients.length > 0 && (
+                  <optgroup label="Active Clients">
+                    {clients.map((c) => (
+                      <option key={`c-${c.id}`} value={`client:${c.id}`}>
+                        Client: {c.companyName}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {leads.length > 0 && (
+                  <optgroup label="Sales Leads">
+                    {leads.map((l) => (
+                      <option key={`l-${l.id}`} value={`lead:${l.id}`}>
+                        Lead: {l.companyName} {l.leadNumber ? `(${l.leadNumber})` : ""}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
               Client Company Name
@@ -527,9 +788,84 @@ export default function QuotesPage() {
             disabled={submitting}
             className="w-full h-9 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-zinc-900 font-medium text-xs transition-colors"
           >
-            {submitting ? "Saving Proposal..." : "Save Proposal"}
+            {submitting
+              ? "Saving Proposal..."
+              : editingQuote
+              ? "Update Proposal"
+              : "Save Proposal"}
           </button>
         </form>
+      </BottomSheet>
+
+      {/* Convert Accepted Quote -> Invoice Sheet */}
+      <BottomSheet
+        isOpen={Boolean(invoiceFromQuote)}
+        onClose={() => setInvoiceFromQuote(null)}
+        title={
+          invoiceFromQuote
+            ? `Create Invoice from ${invoiceFromQuote.quoteNumber}`
+            : "Create Invoice"
+        }
+        subtitle="Link this accepted proposal to a delivery project to issue an invoice."
+      >
+        {invoiceFromQuote && (
+          <form onSubmit={handleCreateInvoiceFromQuote} className="space-y-4 text-xs">
+            <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1 tabular-nums">
+              <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                {invoiceFromQuote.title}
+              </div>
+              <div className="text-zinc-500">
+                Base ₹{invoiceFromQuote.subtotal.toLocaleString("en-IN")} + GST (
+                {invoiceFromQuote.taxRate}%) ={" "}
+                <strong className="text-zinc-900 dark:text-zinc-100">
+                  ₹{invoiceFromQuote.grandTotal.toLocaleString("en-IN")}
+                </strong>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+                Target Project
+              </label>
+              <select
+                required
+                value={invoiceProjectId}
+                onChange={(e) => setInvoiceProjectId(e.target.value)}
+                className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600"
+              >
+                <option value="" disabled>
+                  Select project...
+                </option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} {p.clientName ? `— ${p.clientName}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-zinc-700 dark:text-zinc-300 font-medium block">
+                Invoice Due Date
+              </label>
+              <input
+                type="date"
+                required
+                value={invoiceDueDate}
+                onChange={(e) => setInvoiceDueDate(e.target.value)}
+                className="w-full h-9 px-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-600 [color-scheme:light] dark:[color-scheme:dark]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={creatingInvoice || !invoiceProjectId}
+              className="w-full h-9 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium text-xs transition-colors"
+            >
+              {creatingInvoice ? "Generating Invoice..." : "Generate GST Invoice"}
+            </button>
+          </form>
+        )}
       </BottomSheet>
     </div>
   );

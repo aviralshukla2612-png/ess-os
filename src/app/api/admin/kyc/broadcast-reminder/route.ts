@@ -38,7 +38,10 @@ export async function POST(req: Request) {
       },
     });
 
-    const pendingTargets = employees.filter((emp) => !emp.kyc || emp.kyc.status !== "APPROVED");
+    // Only notify employees who have NOT submitted or need resubmission (never nag PENDING employees awaiting Owner review)
+    const pendingTargets = employees.filter(
+      (emp) => !emp.kyc || emp.kyc.status === "NOT_SUBMITTED" || emp.kyc.status === "REJECTED"
+    );
 
     const title = "Mandatory KYC Document Verification";
     const message = `Please submit your Aadhaar, PAN, and Bank KYC documents by ${deadlineText} to avoid payroll delays.`;

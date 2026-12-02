@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { CheckCircle, ShieldAlert, XCircle, UserCheck, RefreshCw, Save } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { BottomSheet } from "@/components/ui/BottomSheet";
 import { apiUrl } from "@/lib/config";
 
 export default function LeaveRequestsPage() {
@@ -13,6 +14,8 @@ export default function LeaveRequestsPage() {
   const [resolvedLeaves, setResolvedLeaves] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [processingIds, setProcessingIds] = useState<Set<string>>(new Set());
+  const [rejectTarget, setRejectTarget] = useState<any | null>(null);
+  const [rejectionReason, setRejectionReason] = useState("");
 
   // Leave Settings
   const [employeesLeaves, setEmployeesLeaves] = useState<any[]>([]);
@@ -59,7 +62,8 @@ export default function LeaveRequestsPage() {
       });
       const json = await res.json();
       if (json.success) {
-        showToast(`Successfully updated balances for ${json.count} employees`, "success");
+        const affected = json.updatedCount ?? json.count ?? 0;
+        showToast(`Successfully updated balances for ${affected} employee${affected === 1 ? "" : "s"}.`, "success");
         fetchLeaveBalances();
       } else {
         showToast(json.error || "Failed to update", "error");
@@ -113,26 +117,35 @@ export default function LeaveRequestsPage() {
     }
   };
 
-  const handleApproveReject = async (id: string, action: "APPROVE" | "REJECT") => {
+  const handleApproveReject = async (
+    id: string,
+    action: "APPROVE" | "REJECT",
+    reason?: string
+  ) => {
     setProcessingIds((prev) => new Set(prev).add(id));
     try {
       const res = await fetch(apiUrl(`/api/attendance/leave/${id}`), {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({
+          action,
+          ...(action === "REJECT" && reason?.trim() ? { rejectionReason: reason.trim() } : {}),
+        }),
       });
       const json = await res.json();
       if (json.success) {
-        showToast(`Leave request ${action.toLowerCase()}d.`, "success");
+        showToast(`Leave request ${action === "APPROVE" ? "approved" : "declined"}.`, "success");
+        setRejectTarget(null);
+        setRejectionReason("");
         fetchLeaves();
-        fetchLeaveBalances(); // Automatically refresh the balances down below
+        fetchLeaveBalances();
       } else {
         showToast(json.error || "Action failed", "error");
       }
-    } catch (e) {
+    } catch {
       showToast("Error processing request", "error");
     } finally {
-      setProcessingIds(prev => {
+      setProcessingIds((prev) => {
         const next = new Set(prev);
         next.delete(id);
         return next;
@@ -141,7 +154,7 @@ export default function LeaveRequestsPage() {
   };
 
   return (
-    <div className="space-y-8 pb-20 max-w-5xl mx-auto">
+    <div className="space-y-6 pb-16 w-full">
       <PageHeader
         title="Leave Applications"
         description="Review and approve employee leave requests."
@@ -190,10 +203,10 @@ export default function LeaveRequestsPage() {
                     </span>
                     <h3 className="font-bold text-sm text-zinc-900 dark:text-zinc-100">{p.employee?.user?.name || "Employee"}</h3>
                     {p.employee && (
-                      <span className="text-[10px] ml-2 text-zinc-500">
-                        Balances: 
-                        Sick ({p.employee.sickLeaveTotal - p.employee.sickLeaveUsed}) | 
-                        Casual ({p.employee.casualLeaveTotal - p.employee.casualLeaveUsed})
+                      <span className="text-[10px] ml-2 text-zinc-500 font-mono">
+                        Balances: Sick ({(p.employee.sickLeaveTotal ?? 0) - (p.employee.sickLeaveUsed ?? 0)}) |
+                        Casual ({(p.employee.casualLeaveTotal ?? 0) - (p.employee.casualLeaveUsed ?? 0)}) |
+                        Paid ({(p.employee.paidLeaveTotal ?? 0) - (p.employee.paidLeaveUsed ?? 0)})
                       </span>
                     )}
                   </div>
@@ -220,10 +233,14 @@ export default function LeaveRequestsPage() {
                         <CheckCircle className="w-3.5 h-3.5" /> Approve
                       </button>
                       <button
-                        onClick={() => handleApproveReject(p.id, "REJECT")}
+                        type="button"
+                        onClick={() => {
+                          setRejectTarget(p);
+                          setRejectionReason("");
+                        }}
                         className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-sm"
                       >
-                        <XCircle className="w-3.5 h-3.5" /> Reject
+                        <XCircle className="w-3.5 h-3.5" /> Decline
                       </button>
                     </>
                   )}
@@ -279,6 +296,14 @@ export default function LeaveRequestsPage() {
                     <strong>Type:</strong> {p.leaveType} ({p.days} days) <br/>
                     <strong>Dates:</strong> {new Date(p.startDate).toLocaleDateString()} to {new Date(p.endDate).toLocaleDateString()}<br/>
                     <strong>Reason:</strong> {p.reason}
+                    {p.rejectionReason && (
+                      <>
+                        <br />
+                        <span className="text-rose-600 dark:text-rose-400">
+                          <strong>Decline Note:</strong> {p.rejectionReason}
+                        </span>
+                      </>
+                    )}
                   </p>
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center gap-2 pt-0.5">
                     <span>Requested: {new Date(p.createdAt).toLocaleDateString()}</span>
@@ -419,6 +444,52 @@ export default function LeaveRequestsPage() {
         confirmText="Apply to All Employees"
         isDestructive={false}
       />
+
+      <BottomSheet
+        isOpen={Boolean(rejectTarget)}
+        onClose={() => setRejectTarget(null)}
+        title="Decline Leave Application"
+        subtitle={`Provide an optional reason for ${rejectTarget?.employee?.user?.name || "the employee"}.`}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (rejectTarget) {
+              void handleApproveReject(rejectTarget.id, "REJECT", rejectionReason);
+            }
+          }}
+          className="space-y-4"
+        >
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Reason (Optional)
+            </label>
+            <textarea
+              rows={3}
+              value={rejectionReason}
+              onChange={(e) => setRejectionReason(e.target.value)}
+              placeholder="e.g. Critical sprint delivery window on these dates"
+              className="w-full p-3 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRejectTarget(null)}
+              className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!rejectTarget || processingIds.has(rejectTarget.id)}
+              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold"
+            >
+              Decline Leave
+            </button>
+          </div>
+        </form>
+      </BottomSheet>
     </div>
   );
 }

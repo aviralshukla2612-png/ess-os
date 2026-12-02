@@ -153,6 +153,18 @@
   background: #3F3F46;
 }
 
+/* Prevent harsh bright browser autofill flash in Dark Mode */
+.dark input:-webkit-autofill,
+.dark input:-webkit-autofill:hover,
+.dark input:-webkit-autofill:focus,
+.dark textarea:-webkit-autofill,
+.dark select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #09090B inset !important;
+  -webkit-text-fill-color: #FAFAFA !important;
+  caret-color: #FAFAFA;
+  transition: background-color 9999s ease-in-out 0s;
+}
+
 /* Touch Target Standard */
 .touch-target {
   min-height: 36px;
@@ -238,6 +250,22 @@
 
 .animate-slide-up {
   animation: slideUp 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Graceful CSS fallback animation when WebGL is disabled */
+@keyframes chromeSheenPulse {
+  0%, 100% {
+    filter: drop-shadow(0 0 18px rgba(255, 255, 255, 0.14)) brightness(1);
+    transform: translateY(0px);
+  }
+  50% {
+    filter: drop-shadow(0 0 28px rgba(147, 197, 253, 0.22)) brightness(1.12);
+    transform: translateY(-4px);
+  }
+}
+
+.chrome-sheen-fallback {
+  animation: chromeSheenPulse 4.5s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -46,10 +46,16 @@ export function CommandMetrics() {
           });
         }
         if (leadRes?.success && Array.isArray(leadRes.data)) {
-          setLeadCount(leadRes.pagination?.total ?? leadRes.data.length);
+          const openLeads = leadRes.data.filter(
+            (l: any) => l.status !== "WON" && l.status !== "LOST"
+          ).length;
+          setLeadCount(openLeads);
         }
         if (prjRes?.success && Array.isArray(prjRes.data)) {
-          setProjectCount(prjRes.pagination?.total ?? prjRes.data.length);
+          const activeProjects = prjRes.data.filter(
+            (p: any) => p.status !== "COMPLETED" && p.status !== "CANCELLED"
+          ).length;
+          setProjectCount(activeProjects);
         }
         if (attRes?.success && Array.isArray(attRes.data)) {
           const total = attRes.data.length;
@@ -85,7 +91,7 @@ export function CommandMetrics() {
       title: "Pending Collections",
       value: formatInrCompact(financeData?.upcoming || 0),
       subtext: "Upcoming invoices",
-      href: "/finance",
+      href: "/finance?status=UNPAID",
       icon: <IndianRupee className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition-colors" />,
       alert: false,
     },
@@ -93,7 +99,7 @@ export function CommandMetrics() {
       title: "Overdue Payments",
       value: formatInrCompact(financeData?.overdue || 0),
       subtext: `${financeData?.overdueCount || 0} invoice${financeData?.overdueCount === 1 ? "" : "s"} overdue`,
-      href: "/finance",
+      href: "/finance?status=OVERDUE",
       icon: (
         <AlertCircle
           className={`w-4 h-4 transition-colors ${

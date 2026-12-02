@@ -6,8 +6,12 @@ import { z } from "zod";
 
 const updateDocSchema = z.object({
   title: z.string().trim().min(2).max(200).optional(),
-  category: z.enum(["GENERAL", "ARCHITECTURE", "SPEC", "HANDOVER", "API", "RUNBOOK"]).optional(),
-  content: z.string().trim().min(1).max(50_000),
+  category: z
+    .enum(["GENERAL", "SCOPE_OF_WORK", "ARCHITECTURE", "SPEC", "HANDOVER", "API", "RUNBOOK"])
+    .optional(),
+  visibility: z.enum(["INTERNAL", "CLIENT_VISIBLE"]).optional(),
+  approvalStatus: z.enum(["DRAFT", "PENDING_APPROVAL"]).optional(),
+  content: z.string().trim().min(1).max(50_000).optional(),
   changeReason: z.string().trim().max(300).optional(),
 });
 
@@ -59,23 +63,44 @@ export async function PATCH(
       return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
-    const nextVersion = existing.version + 1;
+    const body = parsed.data;
+    const contentChanged = body.content !== undefined && body.content !== existing.content;
+    const nextVersion = contentChanged ? existing.version + 1 : existing.version;
+    const nextApprovalStatus =
+      body.approvalStatus ??
+      (contentChanged && existing.approvalStatus === "APPROVED"
+        ? "PENDING_APPROVAL"
+        : existing.approvalStatus);
+    const nextVisibility =
+      nextApprovalStatus === "PENDING_APPROVAL"
+        ? "CLIENT_VISIBLE"
+        : body.visibility ?? existing.visibility;
+
     const updated = await prisma.projectDocument.update({
       where: { id: existing.id },
       data: {
-        title: parsed.data.title ?? existing.title,
-        category: parsed.data.category ?? existing.category,
-        content: parsed.data.content,
-        version: nextVersion,
-        updatedById: authRes.id,
-        versions: {
-          create: {
-            version: nextVersion,
-            content: parsed.data.content,
-            changeReason: parsed.data.changeReason || `Updated to v${nextVersion}`,
-            updatedById: authRes.id,
-          },
-        },
+        title: body.title ?? existing.title,
+        category: body.category ?? existing.category,
+        visibility: nextVisibility,
+        approvalStatus: nextApprovalStatus,
+        ...(contentChanged
+          ? {
+              content: body.content!,
+              version: nextVersion,
+              updatedById: authRes.id,
+              ...(existing.approvalStatus === "APPROVED"
+                ? { approvedByName: null, approvedAt: null }
+                : {}),
+              versions: {
+                create: {
+                  version: nextVersion,
+                  content: body.content!,
+                  changeReason: body.changeReason || `Updated to v${nextVersion}`,
+                  updatedById: authRes.id,
+                },
+              },
+            }
+          : {}),
       },
     });
 
@@ -85,7 +110,12 @@ export async function PATCH(
       entityType: "PROJECT_DOCUMENT",
       entityId: updated.id,
       projectId: updated.projectId,
-      metadata: { title: updated.title, version: nextVersion },
+      metadata: {
+        title: updated.title,
+        version: nextVersion,
+        visibility: updated.visibility,
+        approvalStatus: updated.approvalStatus,
+      },
     });
 
     return NextResponse.json({ success: true, data: updated });
@@ -112,6 +142,13 @@ export async function DELETE(
     const existing = await prisma.projectDocument.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ success: false, error: "Document not found" }, { status: 404 });
+    }
+
+    if (existing.approvalStatus === "APPROVED") {
+      return NextResponse.json(
+        { success: false, error: "Client-signed documents are locked for audit integrity and cannot be deleted." },
+        { status: 409 }
+      );
     }
 
     await prisma.projectDocument.delete({ where: { id: existing.id } });

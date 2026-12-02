@@ -38,6 +38,7 @@ import { useSession } from "next-auth/react";
 import { useRouter, useParams } from "next/navigation";
 import { DailyProgressEntryModal } from "@/components/projects/DailyProgressEntryModal";
 import { ProjectUpdatesTimeline } from "@/components/projects/ProjectUpdatesTimeline";
+import { ProjectGovernancePanels } from "@/components/projects/ProjectGovernancePanels";
 import { apiUrl, sanitizeExternalUrl } from "@/lib/config";
 
 export default function ProjectWorkspacePage() {
@@ -57,7 +58,7 @@ export default function ProjectWorkspacePage() {
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<
-    "overview" | "tasks" | "updates" | "team" | "docs" | "changes"
+    "overview" | "stages" | "tasks" | "updates" | "team" | "docs" | "changes" | "meetings" | "milestones" | "portal"
   >("overview");
 
   // Edit Deployment URLs BottomSheet
@@ -474,12 +475,16 @@ export default function ProjectWorkspacePage() {
   const clientUpdates = project.clientUpdates || [];
 
   const tabs = [
-    { id: "overview", label: "Overview & Scope" },
-    { id: "tasks", label: `Task Stack (${tasks.length})` },
-    { id: "updates", label: `Daily Updates (${clientUpdates.length})` },
-    { id: "team", label: `Team & Removal History (${activeMembers.length})` },
-    { id: "docs", label: `Living Docs (${project.livingDocs?.length || 0})` },
+    { id: "overview", label: "Overview" },
+    { id: "stages", label: `Stages & Sign-Offs (${project.stages?.length || 0})` },
+    { id: "docs", label: `Scope & Docs (${project.livingDocs?.length || 0})` },
     { id: "changes", label: `Change Requests (${project.changeRequests?.length || 0})` },
+    { id: "meetings", label: `Meetings (${project.discussions?.length || 0})` },
+    ...(!isEmployee ? [{ id: "milestones", label: `Milestones (${project.paymentMilestones?.length || 0})` }] : []),
+    { id: "tasks", label: `Tasks (${tasks.length})` },
+    { id: "updates", label: `Daily Updates (${clientUpdates.length})` },
+    { id: "team", label: `Team (${activeMembers.length})` },
+    ...(!isEmployee ? [{ id: "portal", label: `Portal & Sign-Offs (${project.approvals?.length || 0})` }] : []),
   ];
 
   return (
@@ -549,6 +554,17 @@ export default function ProjectWorkspacePage() {
               </button>
             )}
 
+            {!isEmployee && (
+              <a
+                href={apiUrl(`/api/projects/${project.id}/governance-pdf`)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 font-semibold text-xs transition-colors flex items-center gap-1.5"
+              >
+                <span>Governance PDF</span>
+              </a>
+            )}
+
             {project.portalToken ? (
               <Link
                 href={`/portal/${project.portalToken}`}
@@ -594,7 +610,7 @@ export default function ProjectWorkspacePage() {
           </div>
           <div className="w-full h-3 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden border border-zinc-200 dark:border-zinc-700/50">
             <div
-              className="h-full bg-zinc-50 dark:bg-zinc-900 rounded-full transition-all duration-300"
+              className="h-full bg-zinc-900 dark:bg-zinc-100 rounded-full transition-all duration-300"
               style={{ width: `${project.progress}%` }}
             />
           </div>
@@ -1045,62 +1061,18 @@ export default function ProjectWorkspacePage() {
         </div>
       )}
 
-      {/* TAB 5: LIVING DOCS */}
-      {activeTab === "docs" && (
-        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-xs space-y-4">
-          <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            Living Documentation & Architecture Specs
-          </h3>
-          {project.livingDocs && project.livingDocs.length > 0 ? (
-            <div className="space-y-3">
-              {project.livingDocs.map((doc: any) => (
-                <div key={doc.id} className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700">
-                  <div className="flex justify-between items-center mb-2">
-                    <h4 className="font-bold text-xs text-zinc-900 dark:text-zinc-100">{doc.title}</h4>
-                    <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
-                      {doc.version}
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed whitespace-pre-wrap">
-                    {doc.content}
-                  </p>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="p-8 text-center text-xs text-zinc-400 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-lg">
-              No living documents linked yet.
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 6: CHANGE REQUESTS */}
-      {activeTab === "changes" && (
-        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-xs space-y-4">
-          <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            Scope Change Requests & Addendums
-          </h3>
-          {project.changeRequests && project.changeRequests.length > 0 ? (
-            <div className="space-y-3">
-              {project.changeRequests.map((cr: any) => (
-                <div key={cr.id} className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 flex justify-between items-center text-xs">
-                  <div>
-                    <span className="font-mono text-[10px] font-bold text-blue-600">{cr.id}</span>
-                    <h4 className="font-bold text-zinc-900 dark:text-zinc-100">{cr.title}</h4>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300 font-mono font-bold text-[10px]">
-                    {cr.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="p-8 text-center text-xs text-zinc-400 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-lg">
-              No change requests on record.
-            </div>
-          )}
-        </div>
+      {/* GOVERNANCE TABS */}
+      {(activeTab === "stages" ||
+        activeTab === "docs" ||
+        activeTab === "changes" ||
+        activeTab === "meetings" ||
+        activeTab === "milestones" ||
+        activeTab === "portal") && (
+        <ProjectGovernancePanels
+          section={activeTab}
+          project={project}
+          onRefresh={fetchProject}
+        />
       )}
 
       {/* Edit Deployment URLs BottomSheet */}
@@ -1180,8 +1152,8 @@ export default function ProjectWorkspacePage() {
               <option value="PLANNING">Planning</option>
               <option value="IN_PROGRESS">In Progress</option>
               <option value="ON_HOLD">On Hold</option>
-              <option value="INCOMPLETE">Incomplete</option>
               <option value="COMPLETED">Delivered / Done</option>
+              <option value="CANCELLED">Cancelled</option>
             </select>
           </div>
 

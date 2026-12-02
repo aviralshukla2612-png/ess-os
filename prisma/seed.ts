@@ -25,6 +25,7 @@ async function main() {
   // Clean existing records for fresh dev/test seed
   await prisma.activityEvent.deleteMany();
   await prisma.notification.deleteMany();
+  await prisma.clientApproval.deleteMany();
   await prisma.clientUpdate.deleteMany();
   await prisma.clientPortalToken.deleteMany();
   await prisma.quote.deleteMany();
@@ -364,8 +365,8 @@ async function main() {
       phone: "+91 98765 43210",
       email: "rajesh@abcretailers.com",
       notes: "VIP Client. High priority for e-commerce launch before festive season.",
-      totalBusiness: 400000,
-      outstandingBalance: 85000,
+      totalBusiness: 236000,
+      outstandingBalance: 118000,
       createdById: ownerUser.id,
       contacts: {
         create: [
@@ -475,6 +476,8 @@ async function main() {
       weight: 20,
       progressPercentage: 100,
       status: "COMPLETED",
+      requiresClientSignOff: true,
+      signOffStatus: "READY_FOR_REVIEW",
     },
   });
 
@@ -557,15 +560,17 @@ async function main() {
     },
   });
 
-  // 10. Documents & Version History
+  // 10. Documents & Version History (Includes Client-Visible Baseline SOW for Digital Sign-Off)
   const doc1 = await prisma.projectDocument.create({
     data: {
       projectId: projectABC.id,
-      title: "System Architecture & Payment Specs",
-      category: "ARCHITECTURE",
-      content: "# ABC E-Commerce Architecture\n\n## Tech Stack\n- Next.js 14 App Router\n- Prisma SQLite / PostgreSQL\n- Razorpay Payment Gateway\n\n## Payment Gateway\nRazorpay Webhook configuration is set up under `/api/webhooks/razorpay`.",
+      title: "Baseline Scope of Work (SOW) & Deliverables Agreement",
+      category: "SCOPE_OF_WORK",
+      visibility: "CLIENT_VISIBLE",
+      approvalStatus: "PENDING_APPROVAL",
+      content: `# Baseline Scope of Work (SOW) — ABC E-Commerce Storefront\n\n## 1. In-Scope Deliverables\n- Responsive Storefront (Homepage, Category Catalog, Product Details, Search)\n- Guest Checkout & Customer Account Management\n- Razorpay Payment Gateway Integration (UPI, Cards, NetBanking)\n- Admin Order & Inventory Management Panel\n- Automated WhatsApp Order Confirmation Notifications\n\n## 2. Explicit Out-of-Scope / Exclusions\n- Native iOS/Android mobile applications (quoted separately)\n- ERP / Tally accounting sync beyond CSV order export\n- Third-party SMS/WhatsApp gateway charges, domain, and cloud hosting fees\n- Unlimited design iterations after Design System Sign-Off\n\n## 3. Client Responsibilities & Review SLA\n- Provide finalized product catalog CSV, brand assets, and live Razorpay KYC keys prior to Stage 3.\n- Review and respond to milestone sign-off requests within 3 business days; delays shift target launch dates day-for-day.\n\n## 4. Change Request Policy\nAny feature addition or workflow modification beyond Section 1 will be scoped as a formal Change Request (CR) with explicit cost and timeline approval prior to development.`,
       version: 2,
-      createdById: tmUser.id,
+      createdById: ownerUser.id,
       updatedById: tmUser.id,
     },
   });
@@ -574,8 +579,22 @@ async function main() {
     data: {
       documentId: doc1.id,
       version: 1,
-      content: "# ABC E-Commerce Architecture\n\nInitial version with Stripe integration.",
+      content: "# Baseline Scope of Work (SOW)\n\nInitial draft with Stripe integration.",
       changeReason: "Client requested Razorpay instead of Stripe for local INR processing.",
+      updatedById: tmUser.id,
+    },
+  });
+
+  await prisma.projectDocument.create({
+    data: {
+      projectId: projectABC.id,
+      title: "Internal Technical Architecture & Webhook Runbook",
+      category: "ARCHITECTURE",
+      visibility: "INTERNAL",
+      approvalStatus: "DRAFT",
+      content: "# Internal Architecture Notes\n\n- Next.js App Router + Prisma\n- Webhook endpoint: /api/webhooks/razorpay\n- Staging credentials managed in vault.",
+      version: 1,
+      createdById: tmUser.id,
       updatedById: tmUser.id,
     },
   });
@@ -620,6 +639,26 @@ async function main() {
       status: "APPROVED",
       approvedById: ownerUser.id,
       approvedAt: new Date("2026-07-28"),
+      clientRespondedByName: "Rajesh Mehta",
+      clientRespondedAt: new Date("2026-07-28"),
+      clientDecisionNote: "Approved for festive launch.",
+    },
+  });
+
+  await prisma.changeRequest.create({
+    data: {
+      requestNumber: "CR-2026-002",
+      projectId: projectABC.id,
+      requestedBy: "Rajesh Mehta (Client)",
+      source: "CLIENT",
+      originalRequirement: "Standard flat-rate shipping calculator across India.",
+      requestedChange: "Integrate Shiprocket live pincode serviceability & real-time courier rate calculation on checkout.",
+      reason: "Reduce shipping margin leakage on heavy festive orders.",
+      technicalImpact: "Adds Shiprocket OAuth token manager, pincode caching, and dynamic rate breakdown.",
+      timelineImpactDays: 3,
+      costImpactAmount: 18500,
+      estimatedHours: 12,
+      status: "PENDING_CLIENT_APPROVAL",
     },
   });
 
@@ -700,14 +739,38 @@ async function main() {
 
   await prisma.invoice.create({
     data: {
+      invoiceNumber: "INV-2026-001",
+      projectId: projectABC.id,
+      clientId: clientABC.id,
+      issueDate: new Date("2026-07-05"),
+      dueDate: new Date("2026-07-10"),
+      totalAmount: 100000,
+      taxRate: 18,
+      taxAmount: 18000,
+      grandTotal: 118000,
+      paidAmount: 118000,
+      paidAt: new Date("2026-07-06"),
+      paymentMethod: "NEFT",
+      transactionReference: "NEFT202607060012",
+      status: "PAID",
+      itemsJson: JSON.stringify([
+        { description: "Milestone 1: Project Advance & Architecture Kickoff", amount: 100000 },
+      ]),
+    },
+  });
+
+  await prisma.invoice.create({
+    data: {
       invoiceNumber: "INV-2026-002",
       projectId: projectABC.id,
       clientId: clientABC.id,
       issueDate: new Date("2026-07-25"),
       dueDate: new Date("2026-07-30"),
       totalAmount: 100000,
+      taxRate: 18,
       taxAmount: 18000,
       grandTotal: 118000,
+      paidAmount: 0,
       status: "OVERDUE",
       itemsJson: JSON.stringify([
         { description: "Milestone 2: UI/UX Design Approval & Full-Stack Core Development", amount: 100000 },
@@ -722,19 +785,33 @@ async function main() {
       clientId: clientABC.id,
       projectId: projectABC.id,
       token: portalTokenValue,
+      label: "Primary Client Access — Rajesh Mehta",
       expiresAt: new Date(Date.now() + 86400000 * 30), // 30 days
       isActive: true,
     },
   });
 
-  // 17. Published Client Update
+  // 17. Published Client Update + Internal Team Update (for visibility isolation)
   await prisma.clientUpdate.create({
     data: {
       projectId: projectABC.id,
       title: "Development Sprint 2 Completed - Staging Environment Updated",
       content: "We have finalized product catalog APIs and guest checkout flows. You can test live on the staging URL.",
+      blockers: "Awaiting live Razorpay merchant keys to begin production webhook verification.",
+      healthStatus: "WAITING_ON_CLIENT",
       visibility: "CLIENT_VISIBLE",
       authorId: tmUser.id,
+    },
+  });
+
+  await prisma.clientUpdate.create({
+    data: {
+      projectId: projectABC.id,
+      title: "Internal Dev Log — Razorpay HMAC refactor",
+      content: "Refactored constant-time signature validation internally. Needs peer code review before staging deploy.",
+      healthStatus: "ON_TRACK",
+      visibility: "INTERNAL",
+      authorId: devUser.id,
     },
   });
 

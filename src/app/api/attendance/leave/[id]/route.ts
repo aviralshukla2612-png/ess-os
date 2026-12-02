@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireRole } from "@/lib/auth";
+import { requireAuth, requireRole } from "@/lib/auth";
 import { createAndSendNotification } from "@/lib/notifications";
 import { logActivityEvent } from "@/lib/events";
 import { z } from "zod";
@@ -160,5 +160,67 @@ export async function PATCH(
   } catch (error) {
     console.error("PATCH /api/attendance/leave/[id] error:", error);
     return NextResponse.json({ success: false, error: "Failed to process leave decision" }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const authRes = await requireAuth();
+  if (authRes instanceof NextResponse) return authRes;
+
+  if (authRes.activeRole === "CLIENT") {
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+  }
+
+  try {
+    const { id } = await context.params;
+    const leave = await prisma.leaveRequest.findUnique({
+      where: { id },
+      include: { employee: { select: { id: true, userId: true } } },
+    });
+
+    if (!leave) {
+      return NextResponse.json({ success: false, error: "Leave request not found" }, { status: 404 });
+    }
+
+    const isOwner = authRes.activeRole === "OWNER";
+    const isSelf = leave.employee.userId === authRes.id || leave.employeeId === authRes.employeeId;
+
+    if (!isOwner && !isSelf) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You can only withdraw your own leave request" },
+        { status: 403 }
+      );
+    }
+
+    if (leave.status !== "PENDING") {
+      return NextResponse.json(
+        { success: false, error: "Only pending leave requests can be cancelled." },
+        { status: 409 }
+      );
+    }
+
+    const deleted = await prisma.leaveRequest.deleteMany({
+      where: { id: leave.id, status: "PENDING" },
+    });
+
+    if (deleted.count === 0) {
+      return NextResponse.json({ success: false, error: "Leave request was already processed" }, { status: 409 });
+    }
+
+    await logActivityEvent({
+      eventType: "LEAVE_CANCELLED",
+      actorId: authRes.id,
+      entityType: "LEAVE_REQUEST",
+      entityId: leave.id,
+      metadata: { employeeId: leave.employeeId, leaveType: leave.leaveType, days: leave.days },
+    });
+
+    return NextResponse.json({ success: true, message: "Leave request cancelled." });
+  } catch (error) {
+    console.error("DELETE /api/attendance/leave/[id] error:", error);
+    return NextResponse.json({ success: false, error: "Failed to cancel leave request" }, { status: 500 });
   }
 }

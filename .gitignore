@@ -25,12 +25,12 @@ backups/
 *.zip
 *.tar.gz
 *.sql
+!prisma/migrations/**/*.sql
 
 # Environment & Secret Configuration
 .env
 .env.*
 !.env.example
-!.env.test
 
 # Test / Debug Artifacts
 playwright-report/

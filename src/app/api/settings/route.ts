@@ -9,6 +9,7 @@ const PUBLIC_SAFE_SETTING_KEYS = new Set([
   "timezone",
   "workStartTime",
   "workEndTime",
+  "graceMinutes",
   "defaultCurrency",
 ]);
 

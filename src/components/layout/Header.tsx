@@ -16,6 +16,7 @@ import {
   Menu,
 } from "lucide-react";
 import { ThemeToggle } from "../ui/ThemeToggle";
+import { BrandLogo } from "../ui/BrandLogo";
 import { BottomSheet } from "../ui/BottomSheet";
 import { NotificationDropdown } from "./NotificationDropdown";
 import { useWorkClock } from "@/lib/workClockContext";
@@ -29,6 +30,7 @@ interface Props {
     role: string;
     designation?: string;
     employeeId?: string;
+    permissions?: string[];
     icon?: unknown;
   };
   onOpenSearch: () => void;
@@ -64,6 +66,9 @@ export function Header({
     workSeconds,
     breakSeconds,
     breakType,
+    punchOutReason: pendingPunchOutReason,
+    punchOutRequestedAt,
+    requiredWorkSeconds,
     formatHMS,
     remainingWorkSeconds,
     creditedWorkSeconds,
@@ -73,6 +78,7 @@ export function Header({
     punchOut,
     confirmPunchOutAnyway,
     markPunchOutPending,
+    cancelPunchOutRequest,
   } = useWorkClock();
   const { showToast } = useToast();
 
@@ -108,9 +114,15 @@ export function Header({
     };
   }, [isProfileMenuOpen]);
 
-  // Poll active breaks for admin visibility every 30s (pauses when tab is hidden)
+  const [isCancellingEarlyOut, setIsCancellingEarlyOut] = useState(false);
+
+  // Poll active breaks ONLY for Owner or Sub-Admin with explicit attendance permission (eliminates 403 polling)
+  const canViewTeamBreaks =
+    currentUser.role === "OWNER" ||
+    (currentUser.role === "SUB_ADMIN" && Boolean(currentUser.permissions?.includes("attendance")));
+
   useEffect(() => {
-    if (currentUser.role !== "OWNER" && currentUser.role !== "SUB_ADMIN") return;
+    if (!canViewTeamBreaks) return;
     const checkBreaks = async () => {
       if (typeof document !== "undefined" && document.hidden) return;
       try {
@@ -145,7 +157,7 @@ export function Header({
     checkBreaks();
     const interval = setInterval(checkBreaks, 30_000);
     return () => clearInterval(interval);
-  }, [currentUser.role, showToast]);
+  }, [canViewTeamBreaks, showToast]);
 
   const handlePunchInClick = async () => {
     if (isPunchingInRef.current) return;
@@ -219,10 +231,10 @@ export function Header({
       const data = await response.json().catch(() => ({}));
 
       if (response.ok && data.success) {
-        markPunchOutPending();
+        markPunchOutPending(punchOutReason.trim(), data.data?.punchOutRequestedAt);
         setPunchOutReason("");
         setIsPunchOutConfirmOpen(false);
-        showToast("Early punch-out request submitted for admin approval.", "info");
+        showToast("Early punch-out request submitted. Your work timer is now paused awaiting approval.", "info");
       } else {
         showToast(data.error || "Failed to submit request", "error");
       }
@@ -253,11 +265,7 @@ export function Header({
         )}
 
         <Link href={homeHref} className="flex items-center gap-2.5 select-none">
-          <img
-            src={`${BASE_PATH}/ess-logo.png`}
-            alt="ESS Logo"
-            className="w-7 h-7 object-contain"
-          />
+          <BrandLogo size="md" alt="ESS Logo" />
           <span className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-zinc-50 flex items-center gap-1">
             <span>ESS</span>
             <span className="hidden md:inline text-zinc-400 dark:text-zinc-500 font-normal">
@@ -353,6 +361,19 @@ export function Header({
               </button>
             )}
 
+            {status === "PUNCH_OUT_PENDING" && (
+              <button
+                type="button"
+                onClick={() => setIsBreakSheetOpen(true)}
+                className="h-8 flex items-center gap-2 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/15 transition-colors shrink-0"
+                title="Early punch-out awaiting approval (clock paused)"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                <span className="hidden sm:inline">Early Out Pending</span>
+                <span className="font-mono tabular-nums text-xs">{formatHMS(workSeconds)}</span>
+              </button>
+            )}
+
             {status === "DAY_COMPLETE" && (
               <div className="h-8 px-2.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 font-medium text-xs flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 select-none shrink-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
@@ -437,90 +458,140 @@ export function Header({
         isOpen={isBreakSheetOpen}
         onClose={() => setIsBreakSheetOpen(false)}
         title="Work Session Controls"
-        subtitle={`Current status: ${status === "WORKING" ? "Working" : "On Break"}`}
+        subtitle={`Current status: ${
+          status === "WORKING"
+            ? "Working"
+            : status === "PUNCH_OUT_PENDING"
+            ? "Early Punch-Out Pending Approval (Clock Paused)"
+            : "On Break"
+        }`}
       >
         <div className="space-y-4 text-xs">
-          {status === "WORKING" ? (
-            <div className="grid grid-cols-2 gap-3 text-center">
-              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1">
-                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 flex items-center justify-center gap-1">
-                  <Hourglass className="w-3.5 h-3.5" />
-                  Time Left
+          {status === "PUNCH_OUT_PENDING" ? (
+            <div className="space-y-4">
+              <div className="p-5 rounded-lg bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-center space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                  Clock Paused • Awaiting Approval
                 </div>
-                <div className="text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {formatHMS(remainingWorkSeconds)}
+                <div className="text-3xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {formatHMS(workSeconds)}
                 </div>
-                <div className="text-[11px] text-zinc-500">to complete 8h shift</div>
-              </div>
-
-              <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1">
-                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 flex items-center justify-center gap-1">
-                  <Clock className="w-3.5 h-3.5" />
-                  Worked Today
-                </div>
-                <div className="text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {formatHMS(creditedWorkSeconds)}
-                </div>
-                <div className="text-[11px] text-zinc-500">active session</div>
-              </div>
-            </div>
-          ) : (
-            <div className="p-5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-center space-y-1">
-              <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                Break Duration ({breakType})
-              </div>
-              <div className="text-3xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                {formatHMS(breakSeconds)}
-              </div>
-              <div className="text-[11px] font-mono tabular-nums text-zinc-500 pt-1">
-                Shift Remaining: {formatHMS(remainingWorkSeconds)}
-              </div>
-            </div>
-          )}
-
-          {status === "WORKING" ? (
-            <div className="space-y-3">
-              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300 block">
-                Start a break
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {["Lunch", "Tea", "Client Call", "Meeting"].map((type) => (
-                  <button
-                    type="button"
-                    key={type}
-                    onClick={() => {
-                      void startBreak(type);
-                      setIsBreakSheetOpen(false);
-                    }}
-                    className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 font-medium text-xs border border-zinc-200 dark:border-zinc-800 flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Coffee className="w-3.5 h-3.5 text-zinc-500" />
-                    <span>{type}</span>
-                  </button>
-                ))}
+                {punchOutRequestedAt && (
+                  <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                    Requested at{" "}
+                    {new Date(punchOutRequestedAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </div>
+                )}
+                {pendingPunchOutReason && (
+                  <div className="text-xs text-zinc-700 dark:text-zinc-300 pt-1">
+                    Reason: {pendingPunchOutReason}
+                  </div>
+                )}
               </div>
 
               <button
                 type="button"
-                onClick={handlePunchOutClick}
-                className="w-full h-9 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium text-xs flex items-center justify-center gap-2 transition-colors mt-2"
+                disabled={isCancellingEarlyOut}
+                onClick={async () => {
+                  setIsCancellingEarlyOut(true);
+                  const ok = await cancelPunchOutRequest();
+                  setIsCancellingEarlyOut(false);
+                  if (ok) setIsBreakSheetOpen(false);
+                }}
+                className="w-full h-9 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-zinc-900 font-medium text-xs flex items-center justify-center gap-2 transition-colors"
               >
-                <Power className="w-3.5 h-3.5" />
-                <span>Punch Out for Today</span>
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>{isCancellingEarlyOut ? "Cancelling..." : "Cancel Request & Resume Shift"}</span>
               </button>
             </div>
+          ) : status === "WORKING" ? (
+            <>
+              <div className="grid grid-cols-2 gap-3 text-center">
+                <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1">
+                  <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 flex items-center justify-center gap-1">
+                    <Hourglass className="w-3.5 h-3.5" />
+                    Time Left
+                  </div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                    {formatHMS(remainingWorkSeconds)}
+                  </div>
+                  <div className="text-[11px] text-zinc-500">
+                    to complete {Math.round(requiredWorkSeconds / 3600)}h shift
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1">
+                  <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 flex items-center justify-center gap-1">
+                    <Clock className="w-3.5 h-3.5" />
+                    Worked Today
+                  </div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                    {formatHMS(creditedWorkSeconds)}
+                  </div>
+                  <div className="text-[11px] text-zinc-500">active session</div>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300 block">
+                  Start a break
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {["Lunch", "Tea", "Client Call", "Meeting"].map((type) => (
+                    <button
+                      type="button"
+                      key={type}
+                      onClick={() => {
+                        void startBreak(type);
+                        setIsBreakSheetOpen(false);
+                      }}
+                      className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 font-medium text-xs border border-zinc-200 dark:border-zinc-800 flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Coffee className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>{type}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handlePunchOutClick}
+                  className="w-full h-9 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium text-xs flex items-center justify-center gap-2 transition-colors mt-2"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>Punch Out for Today</span>
+                </button>
+              </div>
+            </>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                void resumeWork();
-                setIsBreakSheetOpen(false);
-              }}
-              className="w-full h-9 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium text-xs flex items-center justify-center gap-2 transition-colors"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Resume Work Session</span>
-            </button>
+            <>
+              <div className="p-5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-center space-y-1">
+                <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Break Duration ({breakType})
+                </div>
+                <div className="text-3xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {formatHMS(breakSeconds)}
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-zinc-500 pt-1">
+                  Shift Remaining: {formatHMS(remainingWorkSeconds)}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void resumeWork();
+                  setIsBreakSheetOpen(false);
+                }}
+                className="w-full h-9 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium text-xs flex items-center justify-center gap-2 transition-colors"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Resume Work Session</span>
+              </button>
+            </>
           )}
         </div>
       </BottomSheet>
@@ -530,7 +601,7 @@ export function Header({
         isOpen={isPunchOutConfirmOpen}
         onClose={() => setIsPunchOutConfirmOpen(false)}
         title="Early Punch Out Request"
-        subtitle="Leaving before 8 hours requires admin approval."
+        subtitle={`Leaving before completing ${Math.round(requiredWorkSeconds / 3600)} hours pauses your timer until approved.`}
       >
         <form onSubmit={handleConfirmPunchOutAnyway} className="space-y-4">
           <div className="space-y-1.5">

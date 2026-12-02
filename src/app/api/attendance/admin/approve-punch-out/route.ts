@@ -9,6 +9,7 @@ import { z } from "zod";
 const approveSchema = z.object({
   attendanceId: z.string().trim().min(1, "attendanceId is required"),
   action: z.enum(["APPROVE", "REJECT"]),
+  rejectionReason: z.string().trim().max(400).optional(),
 });
 
 export async function POST(req: Request) {
@@ -25,7 +26,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const { attendanceId, action } = parsed.data;
+    const { attendanceId, action, rejectionReason } = parsed.data;
 
     const attendance = await prisma.attendance.findUnique({
       where: { id: attendanceId },
@@ -55,14 +56,13 @@ export async function POST(req: Request) {
       const punchOutTime = attendance.punchOutRequestedAt || new Date();
       const now = new Date();
 
-      // Fetch breaks strictly inside [punchIn, punchOutTime] so breaks cannot yield negative minutes
       const breakEvents = await prisma.employeeStatusEvent.findMany({
         where: {
           employeeId: attendance.employeeId,
           startedAt: { gte: attendance.punchIn, lte: punchOutTime },
           statusType: { not: "WORKING" },
         },
-        select: { startedAt: true, endedAt: true },
+        select: { startedAt: true, endedAt: true, statusType: true, notes: true },
       });
 
       const { netWorkMinutes } = calculateNetWorkAndBreakMinutes(
@@ -70,6 +70,14 @@ export async function POST(req: Request) {
         punchOutTime,
         breakEvents
       );
+
+      // Determine final status accurately: < 4h = HALF_DAY, late stays LATE, otherwise EARLY_OUT
+      const finalStatus =
+        netWorkMinutes < 240
+          ? "HALF_DAY"
+          : attendance.status === "LATE"
+          ? "LATE"
+          : "EARLY_OUT";
 
       const claimed = await prisma.$transaction(async (tx) => {
         const res = await tx.attendance.updateMany({
@@ -81,23 +89,31 @@ export async function POST(req: Request) {
           data: {
             punchOutRequestStatus: "APPROVED",
             punchOutApprovedById: authRes.id,
+            punchOutRejectionReason: null,
             punchOut: punchOutTime,
             totalMinutes: netWorkMinutes,
-            status: attendance.status === "LATE" ? "LATE" : "COMPLETED",
+            status: finalStatus,
           },
         });
 
         if (res.count === 0) return 0;
 
-        // Close ALL open shift events for this employee up to now (prevents dangling post-request breaks)
-        await tx.employeeStatusEvent.updateMany({
+        // Safely close any remaining open events, guaranteeing endedAt >= startedAt (zero negative durations)
+        const openEvents = await tx.employeeStatusEvent.findMany({
           where: {
             employeeId: attendance.employeeId,
             endedAt: null,
             startedAt: { gte: attendance.punchIn, lte: now },
           },
-          data: { endedAt: punchOutTime },
+          select: { id: true, startedAt: true },
         });
+        for (const ev of openEvents) {
+          const safeEnd = ev.startedAt > punchOutTime ? ev.startedAt : punchOutTime;
+          await tx.employeeStatusEvent.update({
+            where: { id: ev.id },
+            data: { endedAt: safeEnd },
+          });
+        }
 
         return res.count;
       });
@@ -114,14 +130,14 @@ export async function POST(req: Request) {
         actorId: authRes.id,
         entityType: "ATTENDANCE",
         entityId: attendance.id,
-        metadata: { employeeId: attendance.employeeId, netWorkMinutes },
+        metadata: { employeeId: attendance.employeeId, netWorkMinutes, finalStatus },
       });
 
       if (attendance.employee.userId) {
         await createAndSendNotification({
           recipientId: attendance.employee.userId,
           title: "Early Punch-Out Approved",
-          message: "Your early punch-out request has been approved and your shift has been closed.",
+          message: `Your early punch-out request has been approved and your shift closed (${Math.floor(netWorkMinutes / 60)}h ${netWorkMinutes % 60}m net work).`,
           type: "PUNCH_OUT_APPROVED",
           urgency: "HIGH",
           linkUrl: "/attendance",
@@ -134,16 +150,37 @@ export async function POST(req: Request) {
       });
     }
 
-    // REJECT
-    const rejected = await prisma.attendance.updateMany({
-      where: { id: attendanceId, punchOutRequestStatus: "PENDING" },
-      data: {
-        punchOutRequestStatus: "REJECTED",
-        punchOutApprovedById: authRes.id,
-      },
+    // REJECT: clear stale punchOutReason so salary logic never misclassifies it, record rejectionReason, and reopen WORKING event cleanly
+    const now = new Date();
+    const rejected = await prisma.$transaction(async (tx) => {
+      const res = await tx.attendance.updateMany({
+        where: { id: attendanceId, punchOutRequestStatus: "PENDING", punchOut: null },
+        data: {
+          punchOutRequestStatus: "REJECTED",
+          punchOutApprovedById: authRes.id,
+          punchOutReason: null,
+          punchOutRejectionReason: rejectionReason || null,
+        },
+      });
+      if (res.count === 0) return 0;
+
+      const openEvents = await tx.employeeStatusEvent.count({
+        where: { employeeId: attendance.employeeId, endedAt: null, startedAt: { gte: attendance.punchIn } },
+      });
+      if (openEvents === 0) {
+        await tx.employeeStatusEvent.create({
+          data: {
+            employeeId: attendance.employeeId,
+            statusType: "WORKING",
+            startedAt: now,
+            notes: "Resumed shift after early punch-out rejection",
+          },
+        });
+      }
+      return res.count;
     });
 
-    if (rejected.count === 0) {
+    if (rejected === 0) {
       return NextResponse.json(
         { success: false, error: "Request was already processed." },
         { status: 409 }
@@ -155,14 +192,16 @@ export async function POST(req: Request) {
       actorId: authRes.id,
       entityType: "ATTENDANCE",
       entityId: attendance.id,
-      metadata: { employeeId: attendance.employeeId },
+      metadata: { employeeId: attendance.employeeId, rejectionReason: rejectionReason || null },
     });
 
     if (attendance.employee.userId) {
       await createAndSendNotification({
         recipientId: attendance.employee.userId,
-        title: "Early Punch-Out Rejected",
-        message: "Your early punch-out request was declined. Please continue your shift.",
+        title: "Early Punch-Out Declined",
+        message: rejectionReason
+          ? `Your early punch-out request was declined: "${rejectionReason}". Your work clock has resumed.`
+          : "Your early punch-out request was declined. Your work clock has resumed.",
         type: "PUNCH_OUT_REJECTED",
         urgency: "HIGH",
         linkUrl: "/attendance",
@@ -171,7 +210,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
-      message: "Early punch-out request rejected.",
+      message: "Early punch-out request rejected and shift resumed.",
     });
   } catch (error) {
     console.error("POST /api/attendance/admin/approve-punch-out error:", error);

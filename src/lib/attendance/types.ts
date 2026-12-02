@@ -12,6 +12,7 @@ export const ATTENDANCE_STATUS_VALUES = [
   "ON_LEAVE",
   "LATE",
   "HALF_DAY",
+  "EARLY_OUT",
   "PENDING",
   "COMPLETED",
 ] as const;
@@ -24,8 +25,32 @@ export const ALLOWED_BREAK_TYPES = [
   "Tea",
   "TEA_BREAK",
   "CLIENT_CALL",
+  "Client Call",
+  "MEETING",
+  "Meeting",
   "PERSONAL",
 ] as const;
+
+export function normalizeBreakType(raw?: string | null): string {
+  if (!raw) return "BREAK";
+  const key = raw.trim().toLowerCase();
+  if (key === "lunch") return "LUNCH";
+  if (key === "tea" || key === "tea_break" || key === "tea break") return "TEA";
+  if (key === "client call" || key === "client_call" || key === "call") return "CLIENT_CALL";
+  if (key === "meeting") return "MEETING";
+  if (key === "personal") return "PERSONAL";
+  if ((ALLOWED_BREAK_TYPES as readonly string[]).includes(raw.trim())) return raw.trim().toUpperCase();
+  return "BREAK";
+}
+
+export function formatBreakLabel(statusType?: string | null, notes?: string | null): string {
+  const combined = `${statusType || ""} ${notes || ""}`.toLowerCase();
+  if (statusType === "LUNCH" || combined.includes("lunch")) return "Lunch";
+  if (statusType === "TEA" || statusType === "TEA_BREAK" || combined.includes("tea")) return "Tea";
+  if (statusType === "CLIENT_CALL" || combined.includes("client call") || combined.includes("client_call")) return "Client Call";
+  if (statusType === "MEETING" || combined.includes("meeting")) return "Meeting";
+  return "Break";
+}
 
 /**
  * Attendance Query Validation Schema

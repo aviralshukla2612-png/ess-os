@@ -35,17 +35,17 @@ export default function PrivacyPolicyPage() {
             ESS OS collects business operational records strictly required for employment administration,
             attendance and leave management, CRM sales pipeline tracking, project delivery, and billing.
             Employee KYC verification records (such as masked Aadhaar, PAN, and bank payout details) are
-            encrypted at rest using AES-256-GCM and stored in access-controlled server storage.
+            protected with strong encryption and stored in restricted private storage.
           </p>
         </section>
 
         <section className="space-y-2 text-[13px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
           <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50">2. Cookies &amp; Sessions</h2>
           <p>
-            Authentication relies on HttpOnly, SameSite=Lax, Secure (over HTTPS) session cookies paired
-            with CSRF protection. Optional preference settings (theme, consent choices) are stored
-            locally in your browser. Non-essential tracking or push permissions are never activated
-            without explicit user action.
+            Sign-in sessions use secure, encrypted browser cookies to keep your account protected.
+            Optional preference settings (theme and consent choices) are stored locally in your
+            browser. Non-essential tracking or push permissions are never activated without your
+            explicit action.
           </p>
         </section>
 

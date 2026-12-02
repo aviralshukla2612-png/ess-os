@@ -619,8 +619,12 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
         );
       }
 
+      const isRepOnly = caller.activeRole === "SALES";
       const [leads, salesUsers] = await Promise.all([
         prisma.lead.findMany({
+          where: isRepOnly
+            ? { OR: [{ assignedSalespersonId: caller.id }, { createdById: caller.id }] }
+            : undefined,
           select: {
             assignedSalespersonId: true,
             status: true,
@@ -632,14 +636,16 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
           },
         }),
         prisma.user.findMany({
-          where: {
-            isActive: true,
-            OR: [
-              { department: { contains: "Sales" } },
-              { designation: { contains: "Sales" } },
-              { activeRole: "SALES" },
-            ],
-          },
+          where: isRepOnly
+            ? { id: caller.id }
+            : {
+                isActive: true,
+                OR: [
+                  { department: { contains: "Sales" } },
+                  { designation: { contains: "Sales" } },
+                  { activeRole: "SALES" },
+                ],
+              },
           select: { id: true, name: true, department: true, designation: true },
         }),
       ]);

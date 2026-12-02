@@ -27,8 +27,8 @@ export async function GET(req: Request) {
 
   const canViewAllProjects =
     authRes.activeRole === "OWNER" ||
-    authRes.activeRole === "SALES" ||
     hasSubAdminModule(authRes, "projects") ||
+    hasSubAdminModule(authRes, "finance") ||
     hasSubAdminModule(authRes, "overview");
 
   const { page, limit, skip, searchParams } = parsePaginationParams(req.url, 50, 100);
@@ -38,26 +38,39 @@ export async function GET(req: Request) {
   const whereClause: any = {};
   if (!canViewAllProjects) {
     const empId = authRes.employeeId;
-    whereClause.memberships = {
-      some: {
-        OR: [
-          ...(empId ? [{ employeeId: empId }] : []),
-          { employee: { userId: authRes.id } },
-        ],
-        isActive: true,
+    const memberFilter = {
+      memberships: {
+        some: {
+          OR: [
+            ...(empId ? [{ employeeId: empId }] : []),
+            { employee: { userId: authRes.id } },
+          ],
+          isActive: true,
+        },
       },
     };
+    if (authRes.activeRole === "SALES") {
+      whereClause.OR = [{ client: { createdById: authRes.id } }, memberFilter];
+    } else {
+      Object.assign(whereClause, memberFilter);
+    }
   }
 
   if (statusFilter !== "ALL") {
     whereClause.status = statusFilter;
   }
   if (search) {
-    whereClause.OR = [
+    const searchCond = [
       { name: { contains: search } },
       { projectNumber: { contains: search } },
       { client: { companyName: { contains: search } } },
     ];
+    if (whereClause.OR) {
+      whereClause.AND = [{ OR: whereClause.OR }, { OR: searchCond }];
+      delete whereClause.OR;
+    } else {
+      whereClause.OR = searchCond;
+    }
   }
 
   try {

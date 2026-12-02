@@ -15,16 +15,16 @@ function applyTheme(mode: ThemeMode) {
 }
 
 export function ThemeToggle() {
-  const [theme, setTheme] = useState<ThemeMode>("light");
+  const [theme, setTheme] = useState<ThemeMode>("dark");
 
   useEffect(() => {
-    const saved = (localStorage.getItem("ess-theme") as ThemeMode | null) || "light";
+    const saved = (localStorage.getItem("ess-theme") as ThemeMode | null) || "dark";
     setTheme(saved);
     applyTheme(saved);
 
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
-      if ((localStorage.getItem("ess-theme") || "light") === "system") {
+      if ((localStorage.getItem("ess-theme") || "dark") === "system") {
         applyTheme("system");
       }
     };

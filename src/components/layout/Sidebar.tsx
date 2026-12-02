@@ -141,7 +141,6 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
           { title: "Client Websites", href: "/client-websites", icon: <Globe className="w-4 h-4" /> },
           { title: "Daily Updates", href: "/daily-updates", icon: <MessageSquare className="w-4 h-4" />, sectionHeader: "Workspace" },
           { title: "My Attendance", href: "/attendance", icon: <Clock className="w-4 h-4" /> },
-          { title: "Attendance Insights", href: "/attendance-assistant", icon: <BarChart3 className="w-4 h-4" /> },
           { title: "Leave Applications", href: "/attendance/leave", icon: <CalendarOff className="w-4 h-4" /> },
           { title: "My KYC", href: "/kyc", icon: <ShieldCheck className="w-4 h-4" /> },
           { title: "Settings", href: "/settings", icon: <Settings className="w-4 h-4" /> },
@@ -177,14 +176,16 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
       pathname === itemPath ||
       (itemPath !== "/" && itemPath !== "/owner" && pathname.startsWith(itemPath + "/"));
 
-    if (isPathMatch) {
-      if (itemQuery) {
-        if (searchStr.includes(itemQuery)) return item;
-      } else if (!best) {
-        return item;
-      }
+    if (!isPathMatch) return best;
+
+    if (itemQuery) {
+      return searchStr.includes(itemQuery) ? item : best;
     }
-    return best;
+
+    if (!best) return item;
+    const [bestPath, bestQuery] = best.href.split("?");
+    if (bestQuery) return best;
+    return itemPath.length > bestPath.length ? item : best;
   }, null as NavItem | null);
 
   return (
@@ -197,11 +198,10 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
       )}
 
       <aside
-        className={`w-60 bg-white dark:bg-[#111113] border-r border-zinc-200 dark:border-zinc-800 flex flex-col justify-between px-3 py-3 select-none shrink-0 h-full overflow-y-auto ${
-          isMobileOpen
-            ? "fixed inset-y-0 left-0 shadow-elevated z-50 flex md:hidden"
-            : "hidden md:flex z-30"
-        }`}
+        className={`w-60 bg-white dark:bg-[#111113] border-r border-zinc-200 dark:border-zinc-800 flex flex-col justify-between px-3 py-3 select-none shrink-0 h-full overflow-y-auto ${isMobileOpen
+          ? "fixed inset-y-0 left-0 shadow-elevated z-50 flex md:hidden"
+          : "hidden md:flex z-30"
+          }`}
       >
         <div>
           {isMobileOpen && (
@@ -238,11 +238,10 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
                     onClick={() => {
                       if (onCloseMobile) onCloseMobile();
                     }}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors relative ${
-                      isActive
-                        ? "bg-zinc-100 dark:bg-zinc-800/80 text-zinc-950 dark:text-zinc-50 font-medium"
-                        : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-100 font-normal"
-                    }`}
+                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors relative ${isActive
+                      ? "bg-zinc-100 dark:bg-zinc-800/80 text-zinc-950 dark:text-zinc-50 font-medium"
+                      : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-100 font-normal"
+                      }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span

@@ -233,10 +233,12 @@ export function OwnerAttendanceHistory({
             >
               <option value="ALL">All Statuses</option>
               <option value="PRESENT">Present</option>
+              <option value="COMPLETED">Completed</option>
               <option value="LATE">Late Arrivals</option>
-              <option value="ABSENT">Absent</option>
-              <option value="ON_LEAVE">On Leave</option>
+              <option value="EARLY_OUT">Early Out</option>
               <option value="HALF_DAY">Half Day</option>
+              <option value="ON_LEAVE">On Leave</option>
+              <option value="ABSENT">Absent</option>
             </select>
           </div>
         </div>

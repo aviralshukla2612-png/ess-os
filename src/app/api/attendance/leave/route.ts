@@ -89,6 +89,12 @@ export async function GET(req: Request) {
             select: {
               id: true,
               employeeIdCode: true,
+              sickLeaveTotal: true,
+              sickLeaveUsed: true,
+              casualLeaveTotal: true,
+              casualLeaveUsed: true,
+              paidLeaveTotal: true,
+              paidLeaveUsed: true,
               user: { select: { name: true, email: true, avatarUrl: true, department: true } },
             },
           },
@@ -161,17 +167,52 @@ export async function POST(req: Request) {
       );
     }
 
+    // Prevent overlapping leave applications for the same date range
+    const overlapping = await prisma.leaveRequest.findFirst({
+      where: {
+        employeeId: employee.id,
+        status: { in: ["PENDING", "APPROVED"] },
+        startDate: { lte: end },
+        endDate: { gte: start },
+      },
+      select: { id: true, status: true, startDate: true, endDate: true },
+    });
+
+    if (overlapping) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `You already have a ${overlapping.status.toLowerCase()} leave request overlapping these dates.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    // Reserve pending days of the same leaveType so multiple pending requests cannot bypass quota
+    const pendingSameType = await prisma.leaveRequest.aggregate({
+      where: {
+        employeeId: employee.id,
+        leaveType,
+        status: "PENDING",
+      },
+      _sum: { days: true },
+    });
+    const pendingReserved = pendingSameType._sum.days || 0;
+
     // Check remaining quota
     const remaining =
-      leaveType === "SICK"
+      (leaveType === "SICK"
         ? employee.sickLeaveTotal - employee.sickLeaveUsed
         : leaveType === "CASUAL"
           ? employee.casualLeaveTotal - employee.casualLeaveUsed
-          : employee.paidLeaveTotal - employee.paidLeaveUsed;
+          : employee.paidLeaveTotal - employee.paidLeaveUsed) - pendingReserved;
 
     if (days > remaining) {
       return NextResponse.json(
-        { success: false, error: `Insufficient ${leaveType.toLowerCase()} leave balance (remaining: ${remaining} day(s)).` },
+        {
+          success: false,
+          error: `Insufficient ${leaveType.toLowerCase()} leave balance (available after pending requests: ${Math.max(0, remaining)} day(s)).`,
+        },
         { status: 400 }
       );
     }

@@ -28,10 +28,17 @@ export async function POST(
 
     const client = await prisma.client.findFirst({
       where: { OR: [{ id }, { clientNumber: id }] },
-      select: { id: true },
+      select: { id: true, createdById: true },
     });
     if (!client) {
       return NextResponse.json({ success: false, error: "Client not found" }, { status: 404 });
+    }
+
+    if (authRes.activeRole === "SALES" && client.createdById !== authRes.id) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: You can only add notes to your own clients" },
+        { status: 403 }
+      );
     }
 
     const note = await prisma.clientNote.create({

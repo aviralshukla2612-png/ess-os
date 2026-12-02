@@ -31,6 +31,9 @@ interface DocItem {
   projectCode: string;
   title: string;
   category: string;
+  visibility?: string;
+  approvalStatus?: string;
+  approvedByName?: string | null;
   content: string;
   summary: string;
   version: string;
@@ -58,12 +61,15 @@ export default function DocsPage() {
   const [editingContent, setEditingContent] = useState("");
   const [changeReason, setChangeReason] = useState("");
   const [isEditing, setIsEditing] = useState(false);
+  const [selectedHistoryVersion, setSelectedHistoryVersion] = useState<DocVersion | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [form, setForm] = useState({
     projectId: "",
     title: "",
     category: "SPEC",
+    visibility: "INTERNAL",
+    approvalStatus: "DRAFT",
     content: "",
   });
 
@@ -117,7 +123,7 @@ export default function DocsPage() {
       }
       showToast("Specification document saved (v1.0).", "success");
       setIsCreateOpen(false);
-      setForm({ projectId: "", title: "", category: "SPEC", content: "" });
+      setForm({ projectId: "", title: "", category: "SPEC", visibility: "INTERNAL", approvalStatus: "DRAFT", content: "" });
       fetchDocs();
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : "Failed to create document", "error");
@@ -235,13 +241,28 @@ export default function DocsPage() {
                 className="p-6 rounded-lg bg-zinc-50/80 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-blue-500/40 transition-all space-y-3 group"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono">
                       {doc.project}
                     </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
                       {doc.category}
                     </span>
+                    {doc.visibility === "CLIENT_VISIBLE" && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300">
+                        PORTAL SHARED
+                      </span>
+                    )}
+                    {doc.approvalStatus === "APPROVED" && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                        SIGNED ({doc.approvedByName || "CLIENT"})
+                      </span>
+                    )}
+                    {doc.approvalStatus === "PENDING_APPROVAL" && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                        PENDING SIGN-OFF
+                      </span>
+                    )}
                   </div>
                   <span className="text-[10px] font-mono font-bold px-3 py-0.5 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20">
                     {doc.version}
@@ -320,12 +341,48 @@ export default function DocsPage() {
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 outline-none focus:border-blue-500"
               >
+                <option value="SCOPE_OF_WORK">Scope of Work (SOW)</option>
                 <option value="SPEC">Specification</option>
                 <option value="ARCHITECTURE">Architecture</option>
-                <option value="API">API Contract</option>
+                <option value="API">Integration Spec</option>
                 <option value="RUNBOOK">Runbook</option>
                 <option value="HANDOVER">Handover</option>
                 <option value="GENERAL">General</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
+                Visibility
+              </label>
+              <select
+                value={form.visibility}
+                onChange={(e) => setForm({ ...form, visibility: e.target.value })}
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 outline-none focus:border-blue-500"
+              >
+                <option value="INTERNAL">Internal Team Only</option>
+                <option value="CLIENT_VISIBLE">Share on Client Portal</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-zinc-700 dark:text-zinc-300 font-semibold block mb-1.5">
+                Client Approval
+              </label>
+              <select
+                value={form.approvalStatus}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    approvalStatus: e.target.value,
+                    visibility: e.target.value === "PENDING_APPROVAL" ? "CLIENT_VISIBLE" : form.visibility,
+                  })
+                }
+                className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 outline-none focus:border-blue-500"
+              >
+                <option value="DRAFT">Reference Only (No Sign-Off)</option>
+                <option value="PENDING_APPROVAL">Request Client Digital Sign-Off</option>
               </select>
             </div>
           </div>
@@ -429,9 +486,17 @@ export default function DocsPage() {
                 </div>
                 <div className="space-y-2 max-h-44 overflow-y-auto">
                   {selectedDoc.versions.map((v) => (
-                    <div
+                    <button
+                      type="button"
                       key={v.id}
-                      className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2"
+                      onClick={() =>
+                        setSelectedHistoryVersion((prev) => (prev?.id === v.id ? null : v))
+                      }
+                      className={`w-full text-left p-3 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                        selectedHistoryVersion?.id === v.id
+                          ? "bg-blue-50/70 dark:bg-blue-950/30 border-blue-300 dark:border-blue-700"
+                          : "bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700"
+                      }`}
                     >
                       <div>
                         <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
@@ -444,9 +509,19 @@ export default function DocsPage() {
                       <span className="text-[10px] font-mono text-zinc-400 shrink-0">
                         {v.updatedBy} • {new Date(v.createdAt).toLocaleDateString("en-IN")}
                       </span>
-                    </div>
+                    </button>
                   ))}
                 </div>
+                {selectedHistoryVersion && (
+                  <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-blue-200 dark:border-blue-800 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                      Snapshot Content — v{selectedHistoryVersion.version}.0
+                    </div>
+                    <pre className="whitespace-pre-wrap font-mono text-[11px] text-zinc-700 dark:text-zinc-300 max-h-48 overflow-y-auto">
+                      {selectedHistoryVersion.content}
+                    </pre>
+                  </div>
+                )}
               </div>
             )}
           </div>

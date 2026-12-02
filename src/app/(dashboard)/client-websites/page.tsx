@@ -86,6 +86,12 @@ export default function ClientWebsitesPage() {
     return sanitizeExternalUrl(hasScheme ? trimmed : `https://${trimmed}`);
   };
 
+  const toWhatsAppUrl = (raw: string): string => {
+    const digits = raw.replace(/[^0-9]/g, "");
+    const normalized = digits.length === 10 ? `91${digits}` : digits;
+    return `https://wa.me/${normalized}`;
+  };
+
   // Form State
   const [formData, setFormData] = useState({
     clientName: "",
@@ -719,7 +725,7 @@ export default function ClientWebsitesPage() {
                             <Copy className="w-3 h-3" />
                           </button>
                           <a
-                            href={`https://wa.me/${item.mobileNumber.replace(/[^0-9]/g, "")}`}
+                            href={toWhatsAppUrl(item.mobileNumber)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="p-1 text-emerald-600 hover:text-emerald-500"
@@ -802,7 +808,7 @@ export default function ClientWebsitesPage() {
                               >
                                 {status.label}
                               </span>
-                              {status.isExpired && (
+                              {(status.isExpired || status.diffDays <= 30) && (
                                 <button
                                   type="button"
                                   onClick={() => handleQuickRenew(item)}
@@ -1224,7 +1230,7 @@ export default function ClientWebsitesPage() {
                   <Phone className="w-3.5 h-3.5" /> Call
                 </a>
                 <a
-                  href={`https://wa.me/${viewDetailsItem.mobileNumber.replace(/[^0-9]/g, "")}`}
+                  href={toWhatsAppUrl(viewDetailsItem.mobileNumber)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold flex items-center gap-1.5"
@@ -1259,7 +1265,9 @@ export default function ClientWebsitesPage() {
                   <span className="text-zinc-400 font-bold text-[10px] uppercase tracking-wider block">
                     Server Renewal Date
                   </span>
-                  {viewDetailsItem.serverDate && getServerDateStatus(viewDetailsItem.serverDate).isExpired && (
+                  {viewDetailsItem.serverDate &&
+                    (getServerDateStatus(viewDetailsItem.serverDate).isExpired ||
+                      getServerDateStatus(viewDetailsItem.serverDate).diffDays <= 30) && (
                     <button
                       type="button"
                       onClick={() => handleQuickRenew(viewDetailsItem)}

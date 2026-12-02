@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Coffee, Clock, CheckCircle2, ArrowUpRight } from "lucide-react";
+import { apiUrl } from "@/lib/config";
 
 export function OwnerBreakDashboard({ inspectedEmployee }: { inspectedEmployee?: string }) {
   const [breaks, setBreaks] = useState<any[]>([]);
@@ -11,7 +12,7 @@ export function OwnerBreakDashboard({ inspectedEmployee }: { inspectedEmployee?:
   useEffect(() => {
     const fetchBreaks = async () => {
       try {
-        const res = await fetch("/crmtesting/api/attendance/breaks/today");
+        const res = await fetch(apiUrl("/api/attendance/breaks/today"));
         const json = await res.json();
         if (json.success && json.data) {
           setBreaks(json.data);

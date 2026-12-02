@@ -20,7 +20,8 @@ export async function GET(req: Request) {
     const thirtyDaysFromNow = new Date(startOfToday);
     thirtyDaysFromNow.setDate(thirtyDaysFromNow.getDate() + 30);
 
-    const where: any = {};
+    const baseScope: any = authRes.activeRole === "SALES" ? { createdById: authRes.id } : {};
+    const where: any = { ...baseScope };
 
     if (search) {
       where.OR = [
@@ -36,13 +37,7 @@ export async function GET(req: Request) {
     } else if (filter === "EXPIRED") {
       where.serverDate = { lt: startOfToday };
     } else if (filter === "ACTIVE") {
-      where.OR = [
-        ...(where.OR ? [{ AND: [{ OR: where.OR }, { serverDate: { gt: thirtyDaysFromNow } }] }] : [{ serverDate: { gt: thirtyDaysFromNow } }]),
-      ];
-      if (!search) {
-        where.serverDate = { gt: thirtyDaysFromNow };
-        delete where.OR;
-      }
+      where.serverDate = { gt: thirtyDaysFromNow };
     }
 
     const [total, websites, revenueAgg, totalWebsites, renewalsDueSoon] = await Promise.all([
@@ -65,11 +60,12 @@ export async function GET(req: Request) {
         },
       }),
       prisma.clientWebsite.aggregate({
+        where: baseScope,
         _sum: { price: true, serverPrice: true },
       }),
-      prisma.clientWebsite.count(),
+      prisma.clientWebsite.count({ where: baseScope }),
       prisma.clientWebsite.count({
-        where: { serverDate: { gte: startOfToday, lte: thirtyDaysFromNow } },
+        where: { ...baseScope, serverDate: { gte: startOfToday, lte: thirtyDaysFromNow } },
       }),
     ]);
 

@@ -18,6 +18,10 @@ export function KycReminderPopup() {
   const pathname = usePathname();
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
+  const [rejectionNote, setRejectionNote] = useState<string | null>(null);
+  const storageKey = session?.user?.id
+    ? `kyc_reminder_dismissed_${session.user.id}`
+    : "kyc_reminder_dismissed";
 
   useEffect(() => {
     const role = session?.user?.role;
@@ -33,7 +37,7 @@ export function KycReminderPopup() {
     }
 
     try {
-      if (sessionStorage.getItem("kyc_reminder_dismissed") === "true") return;
+      if (sessionStorage.getItem(storageKey) === "true") return;
     } catch {
       return;
     }
@@ -52,6 +56,7 @@ export function KycReminderPopup() {
           json.data &&
           (json.data.status === "NOT_SUBMITTED" || json.data.status === "REJECTED")
         ) {
+          setRejectionNote(json.data.status === "REJECTED" ? json.data.rejectionReason || null : null);
           timer = setTimeout(() => {
             if (!cancelled) setIsOpen(true);
           }, 1200);
@@ -67,19 +72,19 @@ export function KycReminderPopup() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [session?.user, status, pathname]);
+  }, [session?.user, status, pathname, storageKey]);
 
   const handleDismiss = () => {
     setIsOpen(false);
     try {
-      sessionStorage.setItem("kyc_reminder_dismissed", "true");
+      sessionStorage.setItem(storageKey, "true");
     } catch {}
   };
 
   const handleGoToKyc = () => {
     setIsOpen(false);
     try {
-      sessionStorage.setItem("kyc_reminder_dismissed", "true");
+      sessionStorage.setItem(storageKey, "true");
     } catch {}
     router.push("/kyc");
   };
@@ -119,8 +124,9 @@ export function KycReminderPopup() {
         </div>
 
         <p className="text-[13px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
-          Upload your encrypted identification and bank payout details so HR &amp; Payroll can
-          verify your employee profile.
+          {rejectionNote
+            ? `Your previous KYC submission requires revision: "${rejectionNote}". Please update and resubmit your details.`
+            : "Upload your identification and bank payout details so HR & Payroll can verify your employee profile."}
         </p>
 
         <div className="p-3.5 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-2">
