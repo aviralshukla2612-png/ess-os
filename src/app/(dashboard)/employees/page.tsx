@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { SubAdminPermissionSelector } from "@/components/admin/SubAdminPermissionSelector";
+import { EmployeeInspectorDrawer } from "@/components/owner/EmployeeInspectorDrawer";
 import { apiUrl } from "@/lib/config";
 
 function generateTempPassword(): string {
@@ -41,6 +42,7 @@ export default function EmployeesPage() {
   const [employees, setEmployees] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [inspectedEmployeeId, setInspectedEmployeeId] = useState<string | null>(null);
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
@@ -388,9 +390,16 @@ export default function EmployeesPage() {
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setInspectedEmployeeId(emp.id)}
+                  className="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-semibold text-xs transition-colors"
+                >
+                  Quick Inspect
+                </button>
                 <Link
                   href={`/employees/${emp.id}`}
-                  className="px-4 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-semibold text-xs flex items-center gap-1.5 transition-all group-hover:translate-x-0.5 shadow-xs"
+                  className="px-3.5 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-semibold text-xs flex items-center gap-1.5 transition-all group-hover:translate-x-0.5 shadow-xs"
                 >
                   <span>Employee 360°</span>
                   <ArrowRight className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
@@ -570,6 +579,14 @@ export default function EmployeesPage() {
         onClose={() => setIsImportOpen(false)}
         onImport={handleImportData}
         title="Import Employee Directory"
+      />
+
+      <EmployeeInspectorDrawer
+        employeeId={inspectedEmployeeId}
+        onClose={() => setInspectedEmployeeId(null)}
+        onActionSuccess={fetchEmployees}
+        viewerRole={session?.user?.role}
+        viewerPermissions={(session?.user?.permissions as string[]) || []}
       />
     </div>
   );

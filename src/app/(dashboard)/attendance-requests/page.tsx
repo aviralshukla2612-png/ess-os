@@ -6,6 +6,7 @@ import { BottomSheet } from "@/components/ui/BottomSheet";
 import { CheckCircle, Clock, Power, ShieldAlert, XCircle } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import { apiUrl } from "@/lib/config";
+import { formatTimeIST, formatDateTimeIST } from "@/lib/attendance/dateUtils";
 
 export default function AttendanceRequestsPage() {
   const { showToast } = useToast();
@@ -139,20 +140,12 @@ export default function AttendanceRequestsPage() {
                   </p>
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center gap-3 pt-0.5">
                     <span>
-                      Punched In:{" "}
-                      {p.punchIn
-                        ? new Date(p.punchIn).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                        : "--"}
+                      Punched In: {p.punchIn ? `${formatTimeIST(p.punchIn)} IST` : "--"}
                     </span>
                     <span>•</span>
                     <span>
                       Requested:{" "}
-                      {p.punchOutRequestedAt
-                        ? new Date(p.punchOutRequestedAt).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })
-                        : "--"}
+                      {p.punchOutRequestedAt ? `${formatTimeIST(p.punchOutRequestedAt)} IST` : "--"}
                     </span>
                   </div>
                 </div>
@@ -255,12 +248,7 @@ export default function AttendanceRequestsPage() {
                     <span>
                       Requested:{" "}
                       {p.punchOutRequestedAt
-                        ? new Date(p.punchOutRequestedAt).toLocaleString([], {
-                            month: "short",
-                            day: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })
+                        ? `${formatDateTimeIST(p.punchOutRequestedAt)} IST`
                         : "--"}
                     </span>
                   </div>

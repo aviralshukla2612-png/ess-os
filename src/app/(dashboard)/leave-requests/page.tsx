@@ -7,6 +7,7 @@ import { useToast } from "@/components/ui/Toast";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { apiUrl } from "@/lib/config";
+import { formatDateIST } from "@/lib/attendance/dateUtils";
 
 export default function LeaveRequestsPage() {
   const { showToast } = useToast();
@@ -211,11 +212,11 @@ export default function LeaveRequestsPage() {
                     )}
                   </div>
                   <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed font-sans">
-                    <strong>Duration:</strong> {new Date(p.startDate).toLocaleDateString()} to {new Date(p.endDate).toLocaleDateString()} ({p.days} days)<br/>
+                    <strong>Duration:</strong> {formatDateIST(p.startDate)} to {formatDateIST(p.endDate)} ({p.days} days)<br/>
                     <strong>Reason:</strong> {p.reason}
                   </p>
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center gap-2 pt-0.5">
-                    <span>Requested: {new Date(p.createdAt).toLocaleDateString()}</span>
+                    <span>Requested: {formatDateIST(p.createdAt)}</span>
                   </div>
                 </div>
 
@@ -294,7 +295,7 @@ export default function LeaveRequestsPage() {
                   </div>
                   <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed font-sans">
                     <strong>Type:</strong> {p.leaveType} ({p.days} days) <br/>
-                    <strong>Dates:</strong> {new Date(p.startDate).toLocaleDateString()} to {new Date(p.endDate).toLocaleDateString()}<br/>
+                    <strong>Dates:</strong> {formatDateIST(p.startDate)} to {formatDateIST(p.endDate)}<br/>
                     <strong>Reason:</strong> {p.reason}
                     {p.rejectionReason && (
                       <>
@@ -306,7 +307,7 @@ export default function LeaveRequestsPage() {
                     )}
                   </p>
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center gap-2 pt-0.5">
-                    <span>Requested: {new Date(p.createdAt).toLocaleDateString()}</span>
+                    <span>Requested: {formatDateIST(p.createdAt)}</span>
                   </div>
                 </div>
               </div>

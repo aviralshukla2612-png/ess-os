@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
-import { getISTDayRange } from "@/lib/attendance/dateUtils";
+import { getISTDayRange, formatTimeIST, isSecondHalfArrival } from "@/lib/attendance/dateUtils";
 import { parsePaginationParams } from "@/lib/validations";
 
 export async function GET(req: Request) {
@@ -77,6 +77,10 @@ export async function GET(req: Request) {
         }
       }
 
+      const isSecondHalf =
+        todayAttendance?.status === "HALF_DAY" ||
+        (todayAttendance?.punchIn ? isSecondHalfArrival(todayAttendance.punchIn) : false);
+
       return {
         id: emp.id,
         employeeCode: emp.employeeIdCode,
@@ -86,10 +90,13 @@ export async function GET(req: Request) {
         designation: emp.user.designation || "Team Member",
         avatar: emp.user.avatarUrl,
         status,
+        attendanceStatus: isSecondHalf ? "HALF_DAY" : todayAttendance?.status || null,
+        isSecondHalf,
         breakReason,
         project: projectName,
         duration: activeDuration,
         punchIn: todayAttendance?.punchIn || null,
+        punchInIST: todayAttendance?.punchIn ? formatTimeIST(todayAttendance.punchIn) : null,
         punchOut: todayAttendance?.punchOut || null,
       };
     });

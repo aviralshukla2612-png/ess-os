@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole } from "@/lib/auth";
 import { createAndSendNotification } from "@/lib/notifications";
-import { calculateNetWorkAndBreakMinutes } from "@/lib/attendance/dateUtils";
+import {
+  calculateNetWorkAndBreakMinutes,
+  isSecondHalfArrival,
+} from "@/lib/attendance/dateUtils";
 import { logActivityEvent } from "@/lib/events";
 import { z } from "zod";
 
@@ -71,9 +74,11 @@ export async function POST(req: Request) {
         breakEvents
       );
 
-      // Determine final status accurately: < 4h = HALF_DAY, late stays LATE, otherwise EARLY_OUT
+      // Determine final status accurately: existing HALF_DAY or < 4h = HALF_DAY, late stays LATE, otherwise EARLY_OUT
+      const isSecondHalf =
+        attendance.status === "HALF_DAY" || isSecondHalfArrival(attendance.punchIn);
       const finalStatus =
-        netWorkMinutes < 240
+        isSecondHalf || netWorkMinutes < 240
           ? "HALF_DAY"
           : attendance.status === "LATE"
           ? "LATE"

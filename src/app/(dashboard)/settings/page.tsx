@@ -126,7 +126,7 @@ export default function SettingsPage() {
   const [companyName, setCompanyName] = useState("ESS Company");
   const [workStartTime, setWorkStartTime] = useState("10:00");
   const [workEndTime, setWorkEndTime] = useState("19:00");
-  const [graceMinutes, setGraceMinutes] = useState("15");
+  const [graceMinutes, setGraceMinutes] = useState("10");
   const [defaultCurrency, setDefaultCurrency] = useState("INR");
   const [companyLoading, setCompanyLoading] = useState(false);
   const [companySaving, setCompanySaving] = useState(false);
@@ -567,6 +567,9 @@ export default function SettingsPage() {
                   onChange={(e) => setGraceMinutes(e.target.value)}
                   className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500 font-mono"
                 />
+                <p className="text-[11px] text-zinc-500 mt-1">
+                  Standard shift stays 10:00 AM–07:00 PM IST. Late cutoff: 10:10 AM IST (10m grace); punch-in after 1:00 PM IST counts as 2nd Half.
+                </p>
               </div>
             </div>
 

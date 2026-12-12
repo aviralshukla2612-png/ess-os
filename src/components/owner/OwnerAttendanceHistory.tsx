@@ -17,18 +17,18 @@ import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { AttendanceAiAssistant } from "@/components/attendance/AttendanceAiAssistant";
 import { useToast } from "@/components/ui/Toast";
 import { apiUrl } from "@/lib/config";
+import { getISTDateString, formatTimeIST } from "@/lib/attendance/dateUtils";
 
 function getTodayISTDate(): string {
-  const ist = new Date(Date.now() + (5 * 60 + 30) * 60 * 1000);
-  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, "0")}-${String(
-    ist.getUTCDate()
-  ).padStart(2, "0")}`;
+  return getISTDateString();
 }
 
 export function OwnerAttendanceHistory({
   inspectedEmployee = "ALL",
+  onSelectEmployee,
 }: {
   inspectedEmployee?: string;
+  onSelectEmployee?: (employeeId: string) => void;
 }) {
   const { showToast } = useToast();
   const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
@@ -302,20 +302,38 @@ export function OwnerAttendanceHistory({
                     className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors"
                   >
                     <td className="p-3 font-bold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-                      <Link
-                        href={`/employees/${record.employeeId || record.employee?.id || ""}`}
-                        className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline transition-colors inline-flex items-center gap-1.5"
-                      >
-                        <div className="w-6 h-6 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white font-bold text-[10px] flex items-center justify-center">
-                          {(empName || "E").charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <div>{empName}</div>
-                          {empCode && (
-                            <div className="text-[10px] font-mono text-zinc-400">{empCode}</div>
-                          )}
-                        </div>
-                      </Link>
+                      {onSelectEmployee && (record.employeeId || record.employee?.id) ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectEmployee(record.employeeId || record.employee?.id)}
+                          className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline transition-colors inline-flex items-center gap-1.5 text-left"
+                        >
+                          <div className="w-6 h-6 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                            {(empName || "E").charAt(0).toUpperCase()}
+                          </div>
+                          <div>
+                            <div>{empName}</div>
+                            {empCode && (
+                              <div className="text-[10px] font-mono text-zinc-400">{empCode}</div>
+                            )}
+                          </div>
+                        </button>
+                      ) : (
+                        <Link
+                          href={`/employees/${record.employeeId || record.employee?.id || ""}`}
+                          className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline transition-colors inline-flex items-center gap-1.5"
+                        >
+                          <div className="w-6 h-6 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                            {(empName || "E").charAt(0).toUpperCase()}
+                          </div>
+                          <div>
+                            <div>{empName}</div>
+                            {empCode && (
+                              <div className="text-[10px] font-mono text-zinc-400">{empCode}</div>
+                            )}
+                          </div>
+                        </Link>
+                      )}
                     </td>
                     <td className="p-3 text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
                       <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-[10px] font-medium text-zinc-600 dark:text-zinc-400">
@@ -334,14 +352,20 @@ export function OwnerAttendanceHistory({
                     <td className="p-3">
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                          record.status === "PRESENT" && !record.isLate
+                          record.status === "HALF_DAY" || record.isSecondHalf
+                            ? "bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
+                            : (record.status === "PRESENT" || record.status === "COMPLETED") && !record.isLate
                             ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
                             : record.status === "LATE" || record.isLate
                             ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
                             : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
                         }`}
                       >
-                        {record.isLate && record.status === "PRESENT" ? "LATE" : record.status}
+                        {record.status === "HALF_DAY" || record.isSecondHalf
+                          ? "2ND HALF"
+                          : record.isLate && record.status === "PRESENT"
+                          ? "LATE"
+                          : record.status}
                       </span>
                     </td>
                     <td className="p-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
@@ -425,12 +449,7 @@ export function OwnerAttendanceHistory({
           ) : (
             selectedBreaks.map((b) => {
               const fmt = (dateStr: string) =>
-                dateStr
-                  ? new Date(dateStr).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })
-                  : "--";
+                dateStr ? `${formatTimeIST(dateStr)}` : "--";
               const duration = b.endedAt
                 ? Math.round(
                     (new Date(b.endedAt).getTime() - new Date(b.startedAt).getTime()) / 60000

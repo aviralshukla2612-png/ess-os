@@ -1,16 +1,18 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useSession } from "next-auth/react";
 import { CommandMetrics } from "@/components/owner/CommandMetrics";
 import { NeedsAttentionQueue } from "@/components/owner/NeedsAttentionQueue";
 import { AIOwnerAssistant } from "@/components/owner/AIOwnerAssistant";
 import { RealtimeTeamView } from "@/components/owner/RealtimeTeamView";
+import { EmployeeInspectorDrawer } from "@/components/owner/EmployeeInspectorDrawer";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Plus, Download } from "lucide-react";
 import Link from "next/link";
 import { useToast } from "@/components/ui/Toast";
 import { apiUrl } from "@/lib/config";
+import { getISTDateParts, getISTDateString } from "@/lib/attendance/dateUtils";
 
 function escapeCsvCell(val: unknown): string {
   let str = String(val ?? "");
@@ -23,11 +25,36 @@ export default function OwnerDashboardPage() {
   const { data: session } = useSession();
   const { showToast } = useToast();
   const [exporting, setExporting] = useState(false);
+  const [teamStatus, setTeamStatus] = useState<any[]>([]);
+  const [teamLoading, setTeamLoading] = useState(true);
+  const [inspectedEmployeeId, setInspectedEmployeeId] = useState<string | null>(null);
 
   const firstName = session?.user?.name ? session.user.name.split(" ")[0] : "Founder";
-  const hour = new Date().getHours();
+  const hour = getISTDateParts()?.hours ?? new Date().getHours();
   const greeting =
     hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+
+  const fetchTeamStatus = useCallback(async () => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    try {
+      const res = await fetch(apiUrl("/api/attendance/team-status"));
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setTeamStatus(json.data);
+      }
+    } catch {
+      // silent
+    } finally {
+      setTeamLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchTeamStatus();
+    const interval = setInterval(fetchTeamStatus, 30_000);
+    return () => clearInterval(interval);
+  }, [fetchTeamStatus]);
 
   const handleExportBrief = async () => {
     if (exporting) return;
@@ -62,7 +89,7 @@ export default function OwnerDashboardPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `ess-executive-brief-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `ess-executive-brief-${getISTDateString()}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -104,16 +131,23 @@ export default function OwnerDashboardPage() {
 
       {/* Tier 1: Clickable Operational KPIs */}
       <section aria-label="Key Metrics">
-        <CommandMetrics />
+        <CommandMetrics teamStatus={teamStatus} />
       </section>
 
       {/* Tier 2: Action Queue & Live Team Split */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div className="xl:col-span-7">
-          <NeedsAttentionQueue />
+          <NeedsAttentionQueue
+            onSelectEmployee={(empId) => setInspectedEmployeeId(empId)}
+            onActionComplete={fetchTeamStatus}
+          />
         </div>
         <div className="xl:col-span-5">
-          <RealtimeTeamView />
+          <RealtimeTeamView
+            teamStatus={teamStatus}
+            teamLoading={teamLoading}
+            onSelectEmployee={(empId) => setInspectedEmployeeId(empId)}
+          />
         </div>
       </section>
 
@@ -121,6 +155,14 @@ export default function OwnerDashboardPage() {
       <section>
         <AIOwnerAssistant />
       </section>
+
+      <EmployeeInspectorDrawer
+        employeeId={inspectedEmployeeId}
+        onClose={() => setInspectedEmployeeId(null)}
+        onActionSuccess={fetchTeamStatus}
+        viewerRole={session?.user?.role}
+        viewerPermissions={(session?.user?.permissions as string[]) || []}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth, requireRole, hasSubAdminModule } from "@/lib/auth";
+import { getAttendanceShiftConfig } from "@/lib/attendance/attendanceService";
 import { logActivityEvent } from "@/lib/events";
 import { z } from "zod";
 
@@ -102,6 +103,14 @@ export async function GET(
           orderBy: { startedAt: "desc" },
           take: 100,
         },
+        kyc: {
+          select: {
+            status: true,
+            submittedAt: true,
+            reviewedAt: true,
+            rejectionReason: true,
+          },
+        },
       },
     });
 
@@ -118,9 +127,34 @@ export async function GET(
       );
     }
 
+    const { kyc, ...empSafe } = employee as typeof employee & { kyc?: any };
+    const [pendingLeaveRequests, shiftConfig] = await Promise.all([
+      prisma.leaveRequest.findMany({
+        where: { employeeId: employee.id, status: "PENDING" },
+        orderBy: { createdAt: "desc" },
+        take: 25,
+      }),
+      getAttendanceShiftConfig(),
+    ]);
+
     const responseData = {
-      ...employee,
+      ...empSafe,
       salaryMonthly: canViewCompensation || isSelf ? employee.salaryMonthly : undefined,
+      kycSummary: kyc
+        ? {
+            status: kyc.status,
+            submittedAt: kyc.submittedAt,
+            reviewedAt: kyc.reviewedAt,
+            rejectionReason: kyc.rejectionReason,
+          }
+        : {
+            status: "NOT_SUBMITTED",
+            submittedAt: null,
+            reviewedAt: null,
+            rejectionReason: null,
+          },
+      pendingLeaveRequests,
+      shiftConfig,
     };
 
     return NextResponse.json({ success: true, data: responseData });

@@ -8,6 +8,9 @@ import {
   parseTimeHHMM,
   formatTimeIST,
   isLateArrival,
+  isSecondHalfArrival,
+  SECOND_HALF_CUTOFF_HOUR,
+  SECOND_HALF_CUTOFF_MINUTE,
   calculateNetWorkAndBreakMinutes,
 } from "./dateUtils";
 import {
@@ -48,13 +51,15 @@ export interface AttendanceShiftConfig {
   graceMinutes: number;
   cutoffHour: number;
   cutoffMinute: number;
+  halfDayCutoffHour: number;
+  halfDayCutoffMinute: number;
   endHour: number;
   endMinute: number;
   requiredWorkSeconds: number;
 }
 
 /**
- * Loads dynamic company shift timings from SystemSetting (with safe 10:00–19:00 + 15m grace defaults).
+ * Loads dynamic company shift timings from SystemSetting (with safe 10:00–19:00 + 10m grace defaults).
  */
 export async function getAttendanceShiftConfig(): Promise<AttendanceShiftConfig> {
   const rows = await prisma.systemSetting.findMany({
@@ -64,8 +69,9 @@ export async function getAttendanceShiftConfig(): Promise<AttendanceShiftConfig>
 
   const workStartTime = map.get("workStartTime") || "10:00";
   const workEndTime = map.get("workEndTime") || "19:00";
-  const parsedGrace = Number(map.get("graceMinutes"));
-  const graceMinutes = Number.isNaN(parsedGrace) ? 15 : Math.max(0, Math.min(120, Math.floor(parsedGrace)));
+  const rawGrace = map.get("graceMinutes");
+  const parsedGrace = rawGrace !== undefined ? Number(rawGrace) : NaN;
+  const graceMinutes = Number.isNaN(parsedGrace) ? 10 : Math.max(0, Math.min(120, Math.floor(parsedGrace)));
 
   const start = parseTimeHHMM(workStartTime, 10, 0);
   const end = parseTimeHHMM(workEndTime, 19, 0);
@@ -84,6 +90,8 @@ export async function getAttendanceShiftConfig(): Promise<AttendanceShiftConfig>
     graceMinutes,
     cutoffHour,
     cutoffMinute,
+    halfDayCutoffHour: SECOND_HALF_CUTOFF_HOUR,
+    halfDayCutoffMinute: SECOND_HALF_CUTOFF_MINUTE,
     endHour: end.hour,
     endMinute: end.minute,
     requiredWorkSeconds: netRequiredMins * 60,
@@ -142,7 +150,12 @@ export async function closeDanglingPreviousShifts(employeeId?: string): Promise<
       breakEvents
     );
 
-    const isLate = isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute);
+    const isSecondHalf =
+      record.status === "HALF_DAY" ||
+      isSecondHalfArrival(record.punchIn, shiftCfg.halfDayCutoffHour, shiftCfg.halfDayCutoffMinute) ||
+      netWorkMinutes < 240;
+    const isLate =
+      !isSecondHalf && isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute);
 
     const res = await prisma.$transaction(async (tx) => {
       const updated = await tx.attendance.updateMany({
@@ -150,7 +163,7 @@ export async function closeDanglingPreviousShifts(employeeId?: string): Promise<
         data: {
           punchOut: autoPunchOut,
           totalMinutes: netWorkMinutes,
-          status: record.status || (isLate ? "LATE" : "PRESENT"),
+          status: isSecondHalf ? "HALF_DAY" : record.status || (isLate ? "LATE" : "PRESENT"),
           punchOutReason:
             record.punchOutRequestStatus === "PENDING"
               ? "Auto-closed: pending early punch-out request expired at day rollover."
@@ -364,9 +377,15 @@ export class AttendanceService {
         ? record.totalMinutes ?? calc.netWorkMinutes
         : calc.netWorkMinutes;
 
-      const isLate = record.punchIn
-        ? isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)
-        : false;
+      const isSecondHalf =
+        record.status === "HALF_DAY" ||
+        (record.punchIn
+          ? isSecondHalfArrival(record.punchIn, shiftCfg.halfDayCutoffHour, shiftCfg.halfDayCutoffMinute)
+          : false);
+      const isLate =
+        !isSecondHalf && record.punchIn
+          ? isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)
+          : false;
 
       return {
         id: record.id,
@@ -383,8 +402,13 @@ export class AttendanceService {
         punchOut: record.punchOut ? formatTimeIST(record.punchOut) : null,
         rawPunchIn: record.punchIn,
         rawPunchOut: record.punchOut,
-        status: isLate && (record.status === "PRESENT" || record.status === "COMPLETED") ? "LATE" : record.status,
+        status: isSecondHalf
+          ? "HALF_DAY"
+          : isLate && (record.status === "PRESENT" || record.status === "COMPLETED")
+          ? "LATE"
+          : record.status,
         isLate,
+        isSecondHalf,
         totalMinutes: totalElapsedMinutes,
         breakMinutes: calc.breakMinutes,
         breakEvents: dayBreaks,
@@ -463,7 +487,15 @@ export class AttendanceService {
     const breakEvents = statusEvents.filter((e) => e.statusType !== "WORKING");
     const calc = calculateNetWorkAndBreakMinutes(record.punchIn, record.punchOut || new Date(), breakEvents);
     const totalMinutes = record.punchOut ? record.totalMinutes ?? calc.netWorkMinutes : calc.netWorkMinutes;
-    const isLate = record.punchIn ? isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute) : false;
+    const isSecondHalf =
+      record.status === "HALF_DAY" ||
+      (record.punchIn
+        ? isSecondHalfArrival(record.punchIn, shiftCfg.halfDayCutoffHour, shiftCfg.halfDayCutoffMinute)
+        : false);
+    const isLate =
+      !isSecondHalf && record.punchIn
+        ? isLateArrival(record.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)
+        : false;
 
     return {
       id: record.id,
@@ -480,8 +512,13 @@ export class AttendanceService {
       punchOut: record.punchOut ? formatTimeIST(record.punchOut) : null,
       rawPunchIn: record.punchIn,
       rawPunchOut: record.punchOut,
-      status: isLate && (record.status === "PRESENT" || record.status === "COMPLETED") ? "LATE" : record.status,
+      status: isSecondHalf
+        ? "HALF_DAY"
+        : isLate && (record.status === "PRESENT" || record.status === "COMPLETED")
+        ? "LATE"
+        : record.status,
       isLate,
+      isSecondHalf,
       totalMinutes,
       breakMinutes: calc.breakMinutes,
       workHours: `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`,
@@ -543,6 +580,7 @@ export class AttendanceService {
 
     const presentEmployees: any[] = [];
     const lateEmployees: any[] = [];
+    const halfDayEmployees: any[] = [];
     const incompleteEmployees: any[] = [];
 
     for (const a of attendances) {
@@ -552,10 +590,27 @@ export class AttendanceService {
       const empName = a.employee?.user?.name || "Employee";
       const empDept = a.employee?.user?.department || "General";
       const punchInStr = a.punchIn ? formatTimeIST(a.punchIn) : "--:--";
-      const item = { id: a.employeeId, name: empName, department: empDept, punchIn: punchInStr };
+      const isSecondHalf =
+        a.status === "HALF_DAY" ||
+        (a.punchIn
+          ? isSecondHalfArrival(a.punchIn, shiftCfg.halfDayCutoffHour, shiftCfg.halfDayCutoffMinute)
+          : false);
+      const isLate =
+        !isSecondHalf && a.punchIn
+          ? isLateArrival(a.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)
+          : false;
+      const item = {
+        id: a.employeeId,
+        name: empName,
+        department: empDept,
+        punchIn: punchInStr,
+        status: isSecondHalf ? "HALF_DAY" : isLate ? "LATE" : a.status,
+        isSecondHalf,
+      };
 
       presentEmployees.push(item);
-      if (a.punchIn && isLateArrival(a.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)) lateEmployees.push(item);
+      if (isSecondHalf) halfDayEmployees.push(item);
+      else if (isLate) lateEmployees.push(item);
       if (!a.punchOut) incompleteEmployees.push(item);
     }
 
@@ -580,12 +635,14 @@ export class AttendanceService {
       absent: absentEmployees.length,
       onLeave: effectiveOnLeave,
       late: lateEmployees.length,
+      halfDay: halfDayEmployees.length,
       incompleteCheckout: incompleteEmployees.length,
       attendanceRatePercentage:
         totalExpected > 0 ? Math.min(100, Math.round((presentCount / totalExpected) * 100)) : 0,
       presentEmployees,
       absentEmployees,
       lateEmployees,
+      halfDayEmployees,
       incompleteEmployees,
     };
   }
@@ -769,7 +826,15 @@ export class AttendanceService {
       totalWorkMinutes += mins;
       empEntry.totalMinutes += mins;
 
-      const isLate = att.punchIn ? isLateArrival(att.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute) : false;
+      const isSecondHalf =
+        att.status === "HALF_DAY" ||
+        (att.punchIn
+          ? isSecondHalfArrival(att.punchIn, shiftCfg.halfDayCutoffHour, shiftCfg.halfDayCutoffMinute)
+          : false);
+      const isLate =
+        !isSecondHalf && att.punchIn
+          ? isLateArrival(att.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute)
+          : false;
       if (isFirstForDay) {
         totalPresentDays++;
         if (isLate) {
@@ -876,7 +941,14 @@ export class AttendanceService {
     }
 
     const shiftCfg = await getAttendanceShiftConfig();
-    const isLate = isLateArrival(now, shiftCfg.cutoffHour, shiftCfg.cutoffMinute);
+    const isSecondHalf = isSecondHalfArrival(
+      now,
+      shiftCfg.halfDayCutoffHour,
+      shiftCfg.halfDayCutoffMinute
+    );
+    const isLate =
+      !isSecondHalf && isLateArrival(now, shiftCfg.cutoffHour, shiftCfg.cutoffMinute);
+    const initialStatus = isSecondHalf ? "HALF_DAY" : isLate ? "LATE" : "PRESENT";
 
     let attendance;
     try {
@@ -887,7 +959,7 @@ export class AttendanceService {
             date: now,
             dateKey,
             punchIn: now,
-            status: isLate ? "LATE" : "PRESENT",
+            status: initialStatus,
             totalMinutes: 0,
           },
         }),
@@ -910,11 +982,17 @@ export class AttendanceService {
     const timeFormatted = formatToIST(now);
     const empName = employee.user?.name || "An employee";
     notifyAdmins({
-      title: isLate ? `Late Punch-In: ${empName}` : `Punch-In: ${empName}`,
-      message: `${empName} punched in at ${timeFormatted}.${isLate ? " (Late Arrival)" : ""}`,
+      title: isSecondHalf
+        ? `2nd Half Punch-In: ${empName}`
+        : isLate
+        ? `Late Punch-In: ${empName}`
+        : `Punch-In: ${empName}`,
+      message: `${empName} punched in at ${timeFormatted}.${
+        isSecondHalf ? " (2nd Half — Half Day)" : isLate ? " (Late Arrival)" : ""
+      }`,
       linkUrl: "/attendance",
       type: "PUNCH_IN",
-      metadata: { employeeId: employee.id, employeeName: empName, time: timeFormatted, isLate },
+      metadata: { employeeId: employee.id, employeeName: empName, time: timeFormatted, isLate, isSecondHalf },
     }).catch(() => {});
 
     return {
@@ -925,6 +1003,7 @@ export class AttendanceService {
       rawPunchIn: attendance.punchIn,
       status: attendance.status,
       isLate,
+      isSecondHalf,
     };
   }
 
@@ -990,7 +1069,12 @@ export class AttendanceService {
         data: {
           punchOut: punchOutTime,
           totalMinutes: netWorkMinutes,
-          status: attendance.status === "LATE" ? "LATE" : "COMPLETED",
+          status:
+            attendance.status === "HALF_DAY" || isSecondHalfArrival(attendance.punchIn)
+              ? "HALF_DAY"
+              : attendance.status === "LATE"
+              ? "LATE"
+              : "COMPLETED",
           punchOutReason: input.reason || "Standard daily check-out",
           ...(attendance.punchOutRequestStatus === "PENDING"
             ? { punchOutRequestStatus: "SUPERSEDED" }
@@ -1034,6 +1118,7 @@ export class AttendanceService {
       punchIn: formatTimeIST(result.punchIn),
       punchOut: formatTimeIST(result.punchOut),
       rawPunchOut: result.punchOut,
+      status: result.status,
       totalMinutes: result.totalMinutes,
       breakMinutes,
       workHours: `${Math.floor((result.totalMinutes || 0) / 60)}h ${(result.totalMinutes || 0) % 60}m`,

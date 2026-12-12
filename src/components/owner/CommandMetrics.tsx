@@ -13,7 +13,7 @@ interface FinanceSnapshot {
   overdueCount: number;
 }
 
-export function CommandMetrics() {
+export function CommandMetrics({ teamStatus }: { teamStatus?: any[] }) {
   const [financeData, setFinanceData] = useState<FinanceSnapshot | null>(null);
   const [leadCount, setLeadCount] = useState<number>(0);
   const [projectCount, setProjectCount] = useState<number>(0);
@@ -23,13 +23,27 @@ export function CommandMetrics() {
   });
 
   useEffect(() => {
+    if (Array.isArray(teamStatus)) {
+      const total = teamStatus.length;
+      const present = teamStatus.filter((e: any) => e.status !== "OFFLINE").length;
+      setAttendanceStats({ present, total });
+    }
+  }, [teamStatus]);
+
+  const shouldFetchTeam = !Array.isArray(teamStatus);
+
+  useEffect(() => {
     const fetchMetrics = async () => {
       try {
         const [finRes, leadRes, prjRes, attRes] = await Promise.all([
           fetch(apiUrl("/api/finance")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
           fetch(apiUrl("/api/leads?limit=100")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
           fetch(apiUrl("/api/projects?limit=100")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(apiUrl("/api/attendance/team-status")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          shouldFetchTeam
+            ? fetch(apiUrl("/api/attendance/team-status"))
+                .then((r) => (r.ok ? r.json() : null))
+                .catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         if (finRes?.success && finRes.data) {
@@ -68,7 +82,7 @@ export function CommandMetrics() {
     };
 
     fetchMetrics();
-  }, []);
+  }, [shouldFetchTeam]);
 
   const formatInrCompact = (amount: number) => {
     if (amount >= 100000) return `₹${(amount / 100000).toFixed(1)}L`;

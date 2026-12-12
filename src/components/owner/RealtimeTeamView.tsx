@@ -5,11 +5,24 @@ import Link from "next/link";
 import { User } from "lucide-react";
 import { apiUrl } from "@/lib/config";
 
-export function RealtimeTeamView() {
-  const [teamMembers, setTeamMembers] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+export function RealtimeTeamView({
+  teamStatus,
+  teamLoading,
+  onSelectEmployee,
+}: {
+  teamStatus?: any[];
+  teamLoading?: boolean;
+  onSelectEmployee?: (employeeId: string) => void;
+}) {
+  const [internalTeam, setInternalTeam] = useState<any[]>([]);
+  const [internalLoading, setInternalLoading] = useState(true);
+
+  const isControlled = Array.isArray(teamStatus);
+  const teamMembers = isControlled ? teamStatus : internalTeam;
+  const loading = isControlled ? Boolean(teamLoading) : internalLoading;
 
   useEffect(() => {
+    if (isControlled) return;
     const fetchTeamStatus = async () => {
       if (typeof document !== "undefined" && document.hidden) return;
       try {
@@ -17,18 +30,18 @@ export function RealtimeTeamView() {
         if (!res.ok) return;
         const json = await res.json();
         if (json.success && Array.isArray(json.data)) {
-          setTeamMembers(json.data);
+          setInternalTeam(json.data);
         }
       } catch {
         // ignore transient network drop
       } finally {
-        setLoading(false);
+        setInternalLoading(false);
       }
     };
     fetchTeamStatus();
     const interval = setInterval(fetchTeamStatus, 30_000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isControlled]);
 
   const activeCount = teamMembers.filter((m) => m.status === "WORKING").length;
 
@@ -88,12 +101,8 @@ export function RealtimeTeamView() {
             const initial = (m.name || "E").trim().charAt(0).toUpperCase() || "E";
             const profileHref = m.id ? `/employees/${m.id}` : "/employees";
             const st = getStatusPill(m.status);
-            return (
-              <Link
-                key={m.id || m.name}
-                href={profileHref}
-                className="px-4 py-2.5 hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors flex items-center justify-between gap-3"
-              >
+            const rowInner = (
+              <>
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="relative shrink-0">
                     {m.avatar ? (
@@ -118,11 +127,19 @@ export function RealtimeTeamView() {
                   </div>
 
                   <div className="min-w-0">
-                    <div className="font-medium text-[13px] text-zinc-900 dark:text-zinc-100 truncate">
-                      {m.name || "Team Member"}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-medium text-[13px] text-zinc-900 dark:text-zinc-100 truncate">
+                        {m.name || "Team Member"}
+                      </span>
+                      {m.isSecondHalf && (
+                        <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/20">
+                          2nd Half
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
                       {m.designation || "Staff"}
+                      {m.punchInIST ? ` · In ${m.punchInIST}` : ""}
                       {m.project ? ` · ${m.project}` : ""}
                     </div>
                   </div>
@@ -141,6 +158,29 @@ export function RealtimeTeamView() {
                     </span>
                   )}
                 </div>
+              </>
+            );
+
+            if (onSelectEmployee && m.id) {
+              return (
+                <button
+                  key={m.id || m.name}
+                  type="button"
+                  onClick={() => onSelectEmployee(m.id)}
+                  className="w-full text-left px-4 py-2.5 hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  {rowInner}
+                </button>
+              );
+            }
+
+            return (
+              <Link
+                key={m.id || m.name}
+                href={profileHref}
+                className="px-4 py-2.5 hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 transition-colors flex items-center justify-between gap-3"
+              >
+                {rowInner}
               </Link>
             );
           })}

@@ -4,6 +4,7 @@ import { BASE_PATH } from "@/lib/config";
 import {
   AttendanceService,
   hasAdminAttendanceAccess,
+  getAttendanceShiftConfig,
   AttendanceServiceError,
 } from "../attendanceService";
 import {
@@ -12,6 +13,7 @@ import {
   getCurrentISTYearMonth,
   formatTimeIST,
   isLateArrival,
+  isSecondHalfArrival,
 } from "../dateUtils";
 import { prisma } from "@/lib/prisma";
 
@@ -463,8 +465,19 @@ export const ATTENDANCE_TOOLS: Record<string, AttendanceToolDefinition> = {
         },
       });
 
+      const shiftCfg = await getAttendanceShiftConfig();
       const allLate = records
-        .filter((r) => r.punchIn && isLateArrival(r.punchIn))
+        .filter((r) => {
+          if (!r.punchIn) return false;
+          const isSecondHalf =
+            r.status === "HALF_DAY" ||
+            isSecondHalfArrival(
+              r.punchIn,
+              shiftCfg.halfDayCutoffHour,
+              shiftCfg.halfDayCutoffMinute
+            );
+          return !isSecondHalf && isLateArrival(r.punchIn, shiftCfg.cutoffHour, shiftCfg.cutoffMinute);
+        })
         .reverse();
 
       const sliced = allLate.slice(0, limit).map((r) => ({

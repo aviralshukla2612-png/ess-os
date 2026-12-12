@@ -6,7 +6,9 @@
 export const IST_TIMEZONE = "Asia/Kolkata";
 export const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 export const STANDARD_SHIFT_START_HOUR = 10;
-export const STANDARD_SHIFT_START_MINUTE = 15; // Default 10:00 AM + 15m grace when SystemSetting unset
+export const STANDARD_SHIFT_START_MINUTE = 10; // Default 10:00 AM + 10m grace (10:10 AM IST cutoff)
+export const SECOND_HALF_CUTOFF_HOUR = 13; // 1:00 PM IST cutoff for automatic 2nd-half (HALF_DAY)
+export const SECOND_HALF_CUTOFF_MINUTE = 0;
 export const ALLOWED_BREAK_MINUTES = 55;
 
 export function parseTimeHHMM(value: string | undefined | null, fallbackH: number, fallbackM: number): { hour: number; minute: number } {
@@ -134,35 +136,102 @@ export function getISTMonthRange(
 }
 
 /**
- * Format a Date object to "hh:mm AM/PM" string in IST.
+ * Extract IST calendar/clock components deterministically (UTC+5:30).
  */
-export function formatTimeIST(d: Date | null | undefined): string {
-  if (!d) return "--:--";
+export function getISTDateParts(d: Date | string | null | undefined = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+} | null {
+  if (!d) return null;
   const parsed = new Date(d);
-  if (Number.isNaN(parsed.getTime())) return "--:--";
+  if (Number.isNaN(parsed.getTime())) return null;
   const ist = new Date(parsed.getTime() + IST_OFFSET_MS);
-  let hours = ist.getUTCHours();
-  const minutes = ist.getUTCMinutes();
-  const ampm = hours >= 12 ? "PM" : "AM";
-  hours = hours % 12 || 12;
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")} ${ampm}`;
+  return {
+    year: ist.getUTCFullYear(),
+    month: ist.getUTCMonth() + 1,
+    day: ist.getUTCDate(),
+    hours: ist.getUTCHours(),
+    minutes: ist.getUTCMinutes(),
+    seconds: ist.getUTCSeconds(),
+  };
+}
+
+/**
+ * Format a Date object or timestamp string to "hh:mm AM/PM" string in IST.
+ */
+export function formatTimeIST(d: Date | string | null | undefined): string {
+  if (!d) return "--:--";
+  if (typeof d === "string" && /^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(d.trim())) {
+    return d.trim();
+  }
+  const parts = getISTDateParts(d);
+  if (!parts) return typeof d === "string" ? d : "--:--";
+  const ampm = parts.hours >= 12 ? "PM" : "AM";
+  const hours12 = parts.hours % 12 || 12;
+  return `${String(hours12).padStart(2, "0")}:${String(parts.minutes).padStart(2, "0")} ${ampm}`;
+}
+
+/**
+ * Format a Date object or ISO string strictly in Asia/Kolkata (IST).
+ */
+export function formatDateIST(
+  d: Date | string | null | undefined,
+  options: Intl.DateTimeFormatOptions = { day: "2-digit", month: "short", year: "numeric" }
+): string {
+  if (!d) return "—";
+  const parsed = new Date(d);
+  if (Number.isNaN(parsed.getTime())) return typeof d === "string" ? d : "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: IST_TIMEZONE,
+    ...options,
+  }).format(parsed);
+}
+
+/**
+ * Format date + time together strictly in IST (avoids ICU 24:xx midnight quirks).
+ */
+export function formatDateTimeIST(d: Date | string | null | undefined, includeYear = false): string {
+  if (!d) return "—";
+  const parsed = new Date(d);
+  if (Number.isNaN(parsed.getTime())) return typeof d === "string" ? d : "—";
+  const datePart = formatDateIST(parsed, includeYear
+    ? { day: "2-digit", month: "short", year: "numeric" }
+    : { day: "2-digit", month: "short" });
+  return `${datePart}, ${formatTimeIST(parsed)}`;
 }
 
 /**
  * Deterministic late arrival check in IST (avoids ICU 24:xx midnight formatting bugs).
  */
 export function isLateArrival(
-  punchIn: Date,
+  punchIn: Date | string,
   cutoffHour = STANDARD_SHIFT_START_HOUR,
   cutoffMinute = STANDARD_SHIFT_START_MINUTE
 ): boolean {
-  const parsed = new Date(punchIn);
-  if (Number.isNaN(parsed.getTime())) return false;
-  const ist = new Date(parsed.getTime() + IST_OFFSET_MS);
-  const hours = ist.getUTCHours();
-  const minutes = ist.getUTCMinutes();
-  if (hours > cutoffHour) return true;
-  if (hours === cutoffHour && minutes > cutoffMinute) return true;
+  const parts = getISTDateParts(punchIn);
+  if (!parts) return false;
+  if (parts.hours > cutoffHour) return true;
+  if (parts.hours === cutoffHour && parts.minutes > cutoffMinute) return true;
+  return false;
+}
+
+/**
+ * Deterministic 2nd-half (HALF_DAY) arrival check in IST:
+ * Punch-ins after 1:00 PM IST (13:01+) automatically count as 2nd Half.
+ */
+export function isSecondHalfArrival(
+  punchIn: Date | string,
+  cutoffHour = SECOND_HALF_CUTOFF_HOUR,
+  cutoffMinute = SECOND_HALF_CUTOFF_MINUTE
+): boolean {
+  const parts = getISTDateParts(punchIn);
+  if (!parts) return false;
+  if (parts.hours > cutoffHour) return true;
+  if (parts.hours === cutoffHour && parts.minutes > cutoffMinute) return true;
   return false;
 }
 

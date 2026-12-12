@@ -8,6 +8,7 @@ import { useToast } from "@/components/ui/Toast";
 import { CalendarDatePicker } from "@/components/ui/CalendarDatePicker";
 import { useSession } from "next-auth/react";
 import { apiUrl } from "@/lib/config";
+import { formatDateIST } from "@/lib/attendance/dateUtils";
 
 export default function EmployeeLeavePage() {
   const { data: session, status: sessionStatus } = useSession();
@@ -317,7 +318,7 @@ export default function EmployeeLeavePage() {
                         <h3 className="font-bold text-sm text-zinc-900 dark:text-zinc-100">{l.leaveType} LEAVE</h3>
                       </div>
                       <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                        {new Date(l.startDate).toLocaleDateString()} to {new Date(l.endDate).toLocaleDateString()} ({l.days} days)
+                        {formatDateIST(l.startDate)} to {formatDateIST(l.endDate)} ({l.days} days)
                       </p>
                       <p className="text-xs text-zinc-700 dark:text-zinc-300 font-medium">Reason: {l.reason}</p>
                       {l.rejectionReason && (

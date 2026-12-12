@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
 import { hasAdminAttendanceAccess, getAttendanceShiftConfig } from "@/lib/attendance/attendanceService";
-import { getISTDayRange, isNonPenaltyBreak } from "@/lib/attendance/dateUtils";
+import {
+  getISTDayRange,
+  isNonPenaltyBreak,
+  isSecondHalfArrival,
+} from "@/lib/attendance/dateUtils";
 import { formatBreakLabel } from "@/lib/attendance/types";
 
 export async function GET(req: NextRequest) {
@@ -149,10 +153,25 @@ export async function GET(req: NextRequest) {
       finalStatus = "WORKING";
     }
 
+    const isSecondHalf =
+      attendance.status === "HALF_DAY" ||
+      (attendance.punchIn
+        ? isSecondHalfArrival(
+            attendance.punchIn,
+            shiftCfg.halfDayCutoffHour,
+            shiftCfg.halfDayCutoffMinute
+          )
+        : false);
+    const effectiveRequiredSeconds = isSecondHalf
+      ? Math.max(14400, Math.round(shiftCfg.requiredWorkSeconds / 2))
+      : shiftCfg.requiredWorkSeconds;
+
     return NextResponse.json({
       success: true,
       data: {
         status: finalStatus,
+        attendanceStatus: isSecondHalf ? "HALF_DAY" : attendance.status,
+        isSecondHalf,
         activeBreakType,
         punchOutRequestStatus: attendance.punchOutRequestStatus,
         punchOutRequestedAt: attendance.punchOutRequestedAt,
@@ -160,7 +179,7 @@ export async function GET(req: NextRequest) {
         punchOutRejectionReason: attendance.punchOutRejectionReason,
         punchOut: attendance.punchOut,
         punchIn: attendance.punchIn,
-        requiredWorkSeconds: shiftCfg.requiredWorkSeconds,
+        requiredWorkSeconds: effectiveRequiredSeconds,
         workSeconds: serverWorkSeconds,
         breakSeconds: serverBreakSeconds,
         usedLunchSeconds,

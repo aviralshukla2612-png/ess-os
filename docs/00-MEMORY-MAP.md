@@ -56,3 +56,4 @@
 - **Finance & Quotes:** `/api/finance`, `/api/finance/[id]`, `/api/finance/[id]/pdf`, `/api/quotes`, `/api/quotes/[id]`, `/api/quotes/[id]/pdf`
 - **Attendance & AI:** `/api/attendance/*` (`punch-out-request` `POST`/`DELETE`, `admin/approve-punch-out`, `status`, `breaks`, `leave`, `reports/pdf`), `/api/cron/auto-punch-out`, `/api/holidays`, `/api/ai/query`
 - **Governance:** `/api/audit`, `/api/settings`, `/api/exceptions`, `/api/notifications/*`, `/api/users/fcm-token`
+- **Owner Quick-Action & Inspector Components:** `src/components/owner/EmployeeInspectorDrawer.tsx` (1-click slide-over profile, breaks, 90-day log, inline punch-out & leave approvals, projects, quick edit), `src/components/owner/NeedsAttentionQueue.tsx` (category-filtered exception queue with inline `Approve`/`Decline`/`Renew +1y`), and `src/lib/attendance/dateUtils.ts` (strict IST `Asia/Kolkata` helpers, `10:10 AM` IST late cutoff, `1:00 PM` IST 2nd-half `HALF_DAY` cutoff).

@@ -9,9 +9,16 @@ import { BottomSheet } from "@/components/ui/BottomSheet";
 import { OwnerBreakDashboard } from "@/components/owner/OwnerBreakDashboard";
 import { OwnerAttendanceHistory } from "@/components/owner/OwnerAttendanceHistory";
 import { OwnerHolidayManager } from "@/components/owner/OwnerHolidayManager";
+import { EmployeeInspectorDrawer } from "@/components/owner/EmployeeInspectorDrawer";
 import { CalendarDatePicker } from "@/components/ui/CalendarDatePicker";
 import { AttendanceAiAssistant } from "@/components/attendance/AttendanceAiAssistant";
 import { apiUrl } from "@/lib/config";
+import {
+  formatTimeIST,
+  formatDateIST,
+  getISTDateString,
+  getISTDateParts,
+} from "@/lib/attendance/dateUtils";
 import {
   Clock,
   Play,
@@ -214,6 +221,7 @@ export default function AttendanceWorkClockPage() {
 
   // Owner inspection mode state
   const [inspectedEmployee, setInspectedEmployee] = useState("ALL");
+  const [drawerEmployeeId, setDrawerEmployeeId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<any[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
 
@@ -239,10 +247,13 @@ export default function AttendanceWorkClockPage() {
   const [endDate, setEndDate] = useState("");
 
   useEffect(() => {
-    const d = new Date();
-    d.setDate(1);
-    setStartDate(d.toISOString().split("T")[0]);
-    setEndDate(new Date().toISOString().split("T")[0]);
+    const todayKey = getISTDateString();
+    const parts = getISTDateParts();
+    const startKey = parts
+      ? `${parts.year}-${String(parts.month).padStart(2, "0")}-01`
+      : todayKey;
+    setStartDate(startKey);
+    setEndDate(todayKey);
   }, []);
 
   const fetchAttendanceLogs = async () => {
@@ -363,7 +374,12 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
           }
           
           punchIn();
-          showToast("✓ Punched In successfully at " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), "success");
+          showToast(
+            `✓ Punched In at ${formatTimeIST(data?.data?.rawPunchIn || new Date())} IST${
+              data?.data?.isSecondHalf ? " (2nd Half)" : ""
+            }`,
+            "success"
+          );
         } catch (e: any) {
           console.error("Punch in error:", e);
           showToast(e?.message ? `Punch In error: ${e.message}` : "Network error while punching in.", "error");
@@ -493,15 +509,36 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
                 value={inspectedEmployee} 
                 onChange={setInspectedEmployee} 
               />
+              {inspectedEmployee !== "ALL" && (
+                <button
+                  type="button"
+                  onClick={() => setDrawerEmployeeId(inspectedEmployee)}
+                  className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition-colors"
+                >
+                  Quick Inspect
+                </button>
+              )}
             </div>
           }
         />
         <OwnerHolidayManager />
-        <OwnerBreakDashboard inspectedEmployee={inspectedEmployee} />
-        <OwnerAttendanceHistory inspectedEmployee={inspectedEmployee} />
+        <OwnerBreakDashboard
+          inspectedEmployee={inspectedEmployee}
+          onSelectEmployee={(empId) => setDrawerEmployeeId(empId)}
+        />
+        <OwnerAttendanceHistory
+          inspectedEmployee={inspectedEmployee}
+          onSelectEmployee={(empId) => setDrawerEmployeeId(empId)}
+        />
         <AttendanceAiAssistant
           isOpen={isAiAssistantOpen}
           onClose={() => setIsAiAssistantOpen(false)}
+        />
+        <EmployeeInspectorDrawer
+          employeeId={drawerEmployeeId}
+          onClose={() => setDrawerEmployeeId(null)}
+          viewerRole={role}
+          viewerPermissions={userPerms}
         />
       </div>
     );
@@ -600,10 +637,7 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
             <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
               Your shift timer was paused{" "}
               {punchOutRequestedAt
-                ? `at ${new Date(punchOutRequestedAt).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}`
+                ? `at ${formatTimeIST(punchOutRequestedAt)} IST`
                 : "when your request was submitted"}
               . Once reviewed by your manager, your shift will either close automatically or resume.
             </p>
@@ -967,16 +1001,11 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
                 attendanceRecords.map((record) => {
                   const formatTime = (rawOrFormatted: string | null | undefined) => {
                     if (!rawOrFormatted) return "--";
-                    if (/^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(rawOrFormatted.trim())) return rawOrFormatted.trim();
-                    const parsed = new Date(rawOrFormatted);
-                    if (Number.isNaN(parsed.getTime())) return rawOrFormatted;
-                    return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    return formatTimeIST(rawOrFormatted);
                   };
                   const formatDate = (dateVal: string) => {
                     if (!dateVal) return "--";
-                    const parsed = new Date(dateVal);
-                    if (Number.isNaN(parsed.getTime())) return dateVal;
-                    return parsed.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+                    return formatDateIST(dateVal, { weekday: "short", month: "short", day: "numeric" });
                   };
                   const formatMins = (mins: number) => {
                     if (!mins) return "--";
@@ -997,11 +1026,15 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
                       </td>
                       <td className="p-3">
                         <span className={`px-2 py-1 rounded-md text-[10px] font-bold ${
-                          record.status === "PRESENT" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" :
-                          record.status === "LATE" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" :
-                          "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                          record.status === "PRESENT" || record.status === "COMPLETED"
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
+                            : record.status === "LATE"
+                            ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                            : record.status === "HALF_DAY"
+                            ? "bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
+                            : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
                         }`}>
-                          {record.status || "UNKNOWN"}
+                          {record.status === "HALF_DAY" ? "2ND HALF (HALF DAY)" : record.status || "UNKNOWN"}
                         </span>
                       </td>
                       <td className="p-3 font-mono font-medium text-zinc-600 dark:text-zinc-400">

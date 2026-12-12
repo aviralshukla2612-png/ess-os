@@ -3,14 +3,21 @@
 import React, { useState, useEffect } from "react";
 import { Search, X, FolderKanban, Target, Users, UserCheck } from "lucide-react";
 import Link from "next/link";
+import { useSession } from "next-auth/react";
 import { usePrototypeStore } from "@/lib/prototypeStore";
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  onInspectEmployee?: (employeeId: string) => void;
 }
 
-export function GlobalSearchModal({ isOpen, onClose }: Props) {
+export function GlobalSearchModal({ isOpen, onClose, onInspectEmployee }: Props) {
+  const { data: session } = useSession();
+  const role = session?.user?.role || "EMPLOYEE";
+  const canViewCommercial = role === "OWNER" || role === "SUB_ADMIN" || role === "SALES";
+  const canQuickInspect = role === "OWNER" || role === "SUB_ADMIN";
+
   const [query, setQuery] = useState("");
   const { leads, clients, projects, employees } = usePrototypeStore();
 
@@ -27,23 +34,27 @@ export function GlobalSearchModal({ isOpen, onClose }: Props) {
 
   const q = query.trim().toLowerCase();
 
-  const matchedLeads = (leads || [])
-    .filter(
-      (l) =>
-        (l.clientName || "").toLowerCase().includes(q) ||
-        (l.contactPerson || "").toLowerCase().includes(q) ||
-        (l.leadNumber || "").toLowerCase().includes(q)
-    )
-    .slice(0, 8);
+  const matchedLeads = canViewCommercial
+    ? (leads || [])
+        .filter(
+          (l) =>
+            (l.clientName || "").toLowerCase().includes(q) ||
+            (l.contactPerson || "").toLowerCase().includes(q) ||
+            (l.leadNumber || "").toLowerCase().includes(q)
+        )
+        .slice(0, 8)
+    : [];
 
-  const matchedClients = (clients || [])
-    .filter(
-      (c) =>
-        (c.companyName || "").toLowerCase().includes(q) ||
-        (c.contactPerson || "").toLowerCase().includes(q) ||
-        (c.clientCode || "").toLowerCase().includes(q)
-    )
-    .slice(0, 8);
+  const matchedClients = canViewCommercial
+    ? (clients || [])
+        .filter(
+          (c) =>
+            (c.companyName || "").toLowerCase().includes(q) ||
+            (c.contactPerson || "").toLowerCase().includes(q) ||
+            (c.clientCode || "").toLowerCase().includes(q)
+        )
+        .slice(0, 8)
+    : [];
 
   const matchedProjects = (projects || [])
     .filter(
@@ -87,7 +98,11 @@ export function GlobalSearchModal({ isOpen, onClose }: Props) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search leads, clients, projects, team..."
+            placeholder={
+              canViewCommercial
+                ? "Search leads, clients, projects, team..."
+                : "Search projects and team..."
+            }
             className="w-full bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 text-sm outline-none"
             autoFocus
           />
@@ -202,24 +217,40 @@ export function GlobalSearchModal({ isOpen, onClose }: Props) {
                 <span>Team ({matchedEmployees.length})</span>
               </div>
               {matchedEmployees.map((e) => (
-                <Link
+                <div
                   key={e.id}
-                  href={`/employees/${e.id}`}
-                  onClick={onClose}
-                  className="flex items-center justify-between px-3 py-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition-colors group"
+                  className="flex items-center justify-between px-3 py-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition-colors group gap-2"
                 >
-                  <div className="min-w-0">
+                  <Link
+                    href={`/employees/${e.id}`}
+                    onClick={onClose}
+                    className="min-w-0 flex-1"
+                  >
                     <div className="font-medium text-zinc-900 dark:text-zinc-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
                       {e.name}
                     </div>
                     <div className="text-[11px] text-zinc-500 truncate">
                       {e.designation || "Team Member"} · {e.email || "—"}
                     </div>
+                  </Link>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {canQuickInspect && onInspectEmployee && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInspectEmployee(e.id);
+                          onClose();
+                        }}
+                        className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 transition-opacity"
+                      >
+                        Inspect
+                      </button>
+                    )}
+                    <span className="text-[11px] font-mono font-medium px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
+                      {e.employeeId}
+                    </span>
                   </div>
-                  <span className="text-[11px] font-mono font-medium px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 shrink-0 ml-2">
-                    {e.employeeId}
-                  </span>
-                </Link>
+                </div>
               ))}
             </div>
           )}

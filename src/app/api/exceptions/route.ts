@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireRole, hasSubAdminModule } from "@/lib/auth";
+import { formatDateIST, formatTimeIST } from "@/lib/attendance/dateUtils";
 
 export async function GET() {
   // Restricted strictly to Owner and Operations Sub-Admins (never SALES)
@@ -48,6 +49,7 @@ export async function GET() {
         const remaining = Math.max(0, (inv.grandTotal || inv.totalAmount) - (inv.paidAmount || 0));
         exceptions.push({
           id: `EXC-INV-${inv.id}`,
+          category: "FINANCE",
           severity: "HIGH",
           title: `₹${remaining.toLocaleString("en-IN")} Payment Overdue (${inv.invoiceNumber})`,
           description: `${inv.client.companyName} invoice is overdue by ${daysOverdue} day(s).`,
@@ -82,6 +84,10 @@ export async function GET() {
       pendingEarlyOuts.forEach((att) => {
         exceptions.push({
           id: `EXC-PO-${att.id}`,
+          category: "APPROVALS",
+          actionType: "PUNCH_OUT_APPROVAL",
+          entityId: att.id,
+          employeeId: att.employeeId,
           severity: "HIGH",
           title: `Early Punch-Out Pending: ${att.employee?.user?.name || "Employee"}`,
           description: att.punchOutReason || "Awaiting manager review (shift clock paused).",
@@ -90,26 +96,32 @@ export async function GET() {
           actionHref: "/attendance-requests",
           badgeColor:
             "bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-500/20",
-          time: "Pending Review",
-          interactive: false,
+          time: att.punchOutRequestedAt
+            ? `Requested ${formatTimeIST(att.punchOutRequestedAt)} IST`
+            : "Pending Review",
+          interactive: true,
         });
       });
 
-      if (pendingLeaves.length > 0) {
+      pendingLeaves.slice(0, 5).forEach((lv) => {
         exceptions.push({
-          id: `EXC-LEAVES-SUMMARY`,
+          id: `EXC-LEAVE-${lv.id}`,
+          category: "APPROVALS",
+          actionType: "LEAVE_APPROVAL",
+          entityId: lv.id,
+          employeeId: lv.employeeId,
           severity: "MEDIUM",
-          title: `${pendingLeaves.length} Pending Leave Application${pendingLeaves.length === 1 ? "" : "s"}`,
-          description: `Latest from ${pendingLeaves[0].employee?.user?.name || "team member"} (${pendingLeaves[0].leaveType}).`,
+          title: `Leave Request: ${lv.employee?.user?.name || "Team Member"} (${lv.leaveType})`,
+          description: `${formatDateIST(lv.startDate)} – ${formatDateIST(lv.endDate)} (${lv.days}d) · ${lv.reason}`,
           project: "Workforce",
           actionText: "Review Leaves",
           actionHref: "/leave-requests",
           badgeColor:
             "bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-500/20",
-          time: `${pendingLeaves.length} waiting`,
-          interactive: false,
+          time: `${lv.days} day${lv.days === 1 ? "" : "s"}`,
+          interactive: true,
         });
-      }
+      });
     }
 
     // 3. Pending KYC Submissions
@@ -118,6 +130,7 @@ export async function GET() {
       if (pendingKycs > 0) {
         exceptions.push({
           id: "EXC-KYC-SUMMARY",
+          category: "APPROVALS",
           severity: "MEDIUM",
           title: `${pendingKycs} Employee KYC Submission${pendingKycs === 1 ? "" : "s"} Awaiting Verification`,
           description: "Review submitted identity & banking documents to complete onboarding.",
@@ -144,6 +157,14 @@ export async function GET() {
         : 0;
       exceptions.push({
         id: `EXC-WEB-${site.id}`,
+        category: "WEBSITES",
+        actionType: "WEBSITE_RENEW",
+        entityId: site.id,
+        metadata: {
+          serverDate: site.serverDate ? new Date(site.serverDate).toISOString() : null,
+          serverPrice: site.serverPrice,
+          clientName: site.clientName,
+        },
         severity: daysLeft <= 0 ? "CRITICAL" : "HIGH",
         title: `Server Renewal ${daysLeft <= 0 ? "Expired" : "Due Soon"}: ${site.clientName}`,
         description: `${site.websiteLink || "Hosted website"} • Renewal ₹${(site.serverPrice || 0).toLocaleString("en-IN")}`,
@@ -155,7 +176,7 @@ export async function GET() {
             ? "bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-500/20"
             : "bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-500/20",
         time: daysLeft <= 0 ? `${Math.abs(daysLeft)}d expired` : `${daysLeft}d left`,
-        interactive: false,
+        interactive: true,
       });
     });
 
@@ -181,6 +202,7 @@ export async function GET() {
     pendingCRs.forEach((cr) => {
       exceptions.push({
         id: `EXC-CR-${cr.id}`,
+        category: "PROJECTS",
         severity: "HIGH",
         title: `Client Change Request (${cr.requestNumber}) Needs Estimate`,
         description: `${cr.requestedBy}: ${cr.requestedChange.slice(0, 100)}`,
@@ -198,6 +220,7 @@ export async function GET() {
       const isPastDue = prj.targetDeadline && new Date(prj.targetDeadline) < now;
       exceptions.push({
         id: `EXC-PRJ-${prj.id}`,
+        category: "PROJECTS",
         severity: "CRITICAL",
         title: `Project ${prj.name}: ${isPastDue ? "Past Target Deadline" : "Urgent Priority"}`,
         description: `${prj.client.companyName} • Status: ${prj.status.replace(/_/g, " ")}`,

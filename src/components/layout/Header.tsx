@@ -22,6 +22,7 @@ import { NotificationDropdown } from "./NotificationDropdown";
 import { useWorkClock } from "@/lib/workClockContext";
 import { useToast } from "@/components/ui/Toast";
 import { apiUrl, BASE_PATH } from "@/lib/config";
+import { formatTimeIST } from "@/lib/attendance/dateUtils";
 
 interface Props {
   currentUser: {
@@ -283,7 +284,11 @@ export function Header({
       >
         <div className="flex items-center gap-2 truncate">
           <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-          <span className="truncate">Search leads, clients, projects...</span>
+          <span className="truncate">
+            {currentUser.role === "EMPLOYEE"
+              ? "Search projects, team, or quick actions..."
+              : "Search leads, clients, projects, team..."}
+          </span>
         </div>
         <kbd className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 shrink-0 ml-2">
           ⌘K
@@ -478,11 +483,7 @@ export function Header({
                 </div>
                 {punchOutRequestedAt && (
                   <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
-                    Requested at{" "}
-                    {new Date(punchOutRequestedAt).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
+                    Requested at {formatTimeIST(punchOutRequestedAt)} IST
                   </div>
                 )}
                 {pendingPunchOutReason && (

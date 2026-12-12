@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { useToast } from "@/components/ui/Toast";
 import { useSession } from "next-auth/react";
 import { apiUrl } from "@/lib/config";
+import { formatTimeIST, getISTDateTimeAt } from "@/lib/attendance/dateUtils";
 
 export type ClockState =
   | "NOT_PUNCHED_IN"
@@ -69,13 +70,7 @@ interface WorkClockContextType {
 const WorkClockContext = createContext<WorkClockContextType | undefined>(undefined);
 
 function safeFormatTime(value: string | Date | null | undefined): string {
-  if (!value) return "--:--";
-  if (typeof value === "string" && /^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(value.trim())) {
-    return value.trim();
-  }
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return typeof value === "string" ? value : "--:--";
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatTimeIST(value);
 }
 
 export function WorkClockProvider({ children }: { children: React.ReactNode }) {
@@ -634,9 +629,7 @@ export function WorkClockProvider({ children }: { children: React.ReactNode }) {
         const meridian = match[3]?.toUpperCase();
         if (meridian === "PM" && hours < 12) hours += 12;
         if (meridian === "AM" && hours === 12) hours = 0;
-        const d = new Date();
-        d.setHours(hours, minutes, 0, 0);
-        startDate = d;
+        startDate = getISTDateTimeAt(new Date(), hours, minutes);
       }
     }
 

@@ -57,6 +57,7 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
       { id: "clients", title: "Clients", href: "/clients", icon: <Users className="w-4 h-4" /> },
       { id: "projects", title: "Projects", href: "/projects", icon: <FolderKanban className="w-4 h-4" /> },
       { id: "daily-updates", title: "Daily Updates", href: "/daily-updates", icon: <MessageSquare className="w-4 h-4" /> },
+      { id: "docs", title: "Living Docs", href: "/docs", icon: <BookOpen className="w-4 h-4" /> },
 
       // Commercial
       { id: "quotes", title: "Proposals & Quotes", href: "/quotes", icon: <FileText className="w-4 h-4" />, sectionHeader: "Commercial" },
@@ -69,10 +70,6 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
       { id: "attendance-requests", title: "Punch Out Requests", href: "/attendance-requests", icon: <CalendarClock className="w-4 h-4" /> },
       { id: "leave-requests", title: "Leave Applications", href: "/leave-requests", icon: <CalendarOff className="w-4 h-4" /> },
       { id: "kyc", title: "Employee KYC", href: "/admin/kyc", icon: <FileCheck className="w-4 h-4" /> },
-
-      // Insights & Docs
-      { id: "attendance-assistant", title: "Attendance Insights", href: "/attendance-assistant", icon: <BarChart3 className="w-4 h-4" />, sectionHeader: "Insights" },
-      { id: "docs", title: "Living Docs", href: "/docs", icon: <BookOpen className="w-4 h-4" /> },
 
       // System
       { id: "audit", title: "Audit Log", href: "/audit", icon: <ShieldAlert className="w-4 h-4" />, sectionHeader: "System" },
@@ -227,7 +224,7 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
               return (
                 <React.Fragment key={item.href + index}>
                   {item.sectionHeader && (
-                    <div className={`${index === 0 ? "pt-1" : "pt-4"} pb-1 px-2.5`}>
+                    <div className={`${index === 0 ? "pt-1" : "pt-2.5"} pb-1 px-2.5`}>
                       <div className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                         {item.sectionHeader}
                       </div>
@@ -238,7 +235,7 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
                     onClick={() => {
                       if (onCloseMobile) onCloseMobile();
                     }}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors relative ${isActive
+                    className={`flex items-center justify-between px-2.5 py-1 rounded-lg text-[13px] transition-colors relative ${isActive
                       ? "bg-zinc-100 dark:bg-zinc-800/80 text-zinc-950 dark:text-zinc-50 font-medium"
                       : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-100 font-normal"
                       }`}
@@ -268,7 +265,7 @@ function SidebarContent({ role, isMobileOpen = false, onCloseMobile }: Props) {
         </div>
 
         {/* Quiet 1-Line Legal Footer */}
-        <div className="mt-6 pt-3 px-2.5 border-t border-zinc-200/80 dark:border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-400 dark:text-zinc-500">
+        <div className="mt-3 pt-2.5 px-2.5 border-t border-zinc-200/80 dark:border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-400 dark:text-zinc-500">
           <span>ESS OS</span>
           <div className="flex items-center gap-2">
             <Link href="/privacy" className="hover:text-zinc-700 dark:hover:text-zinc-300 transition-colors">

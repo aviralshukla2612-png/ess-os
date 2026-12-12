@@ -4,8 +4,15 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Coffee, Clock, CheckCircle2, ArrowUpRight } from "lucide-react";
 import { apiUrl } from "@/lib/config";
+import { formatTimeIST } from "@/lib/attendance/dateUtils";
 
-export function OwnerBreakDashboard({ inspectedEmployee }: { inspectedEmployee?: string }) {
+export function OwnerBreakDashboard({
+  inspectedEmployee,
+  onSelectEmployee,
+}: {
+  inspectedEmployee?: string;
+  onSelectEmployee?: (employeeId: string) => void;
+}) {
   const [breaks, setBreaks] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -56,8 +63,8 @@ export function OwnerBreakDashboard({ inspectedEmployee }: { inspectedEmployee?:
             const name = b.employee?.user?.name || "Unknown Employee";
             const type = b.statusType || "Break";
             const reason = b.notes || "No reason provided";
-            const started = new Date(b.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            const ended = b.endedAt ? new Date(b.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+            const started = formatTimeIST(b.startedAt);
+            const ended = b.endedAt ? formatTimeIST(b.endedAt) : null;
             
             let durationStr = "Ongoing";
             if (b.endedAt) {
@@ -67,12 +74,8 @@ export function OwnerBreakDashboard({ inspectedEmployee }: { inspectedEmployee?:
               durationStr = `${mins} min`;
             }
 
-            return (
-              <Link
-                key={b.id}
-                href={`/employees/${empId}`}
-                className="p-5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors cursor-pointer group"
-              >
+            const cardContent = (
+              <>
                 <div className="flex items-center gap-4">
                   <div className={`p-3 rounded-xl transition-all ${
                     ended 
@@ -104,9 +107,32 @@ export function OwnerBreakDashboard({ inspectedEmployee }: { inspectedEmployee?:
                     {durationStr}
                   </div>
                   <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono mt-1">
-                    {started} {ended ? `- ${ended}` : ""}
+                    {started} {ended ? `- ${ended}` : ""} IST
                   </div>
                 </div>
+              </>
+            );
+
+            if (onSelectEmployee && empId) {
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => onSelectEmployee(empId)}
+                  className="w-full text-left p-5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors cursor-pointer group"
+                >
+                  {cardContent}
+                </button>
+              );
+            }
+
+            return (
+              <Link
+                key={b.id}
+                href={`/employees/${empId}`}
+                className="p-5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors cursor-pointer group"
+              >
+                {cardContent}
               </Link>
             );
           })}

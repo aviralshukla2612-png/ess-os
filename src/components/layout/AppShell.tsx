@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { Header } from "@/components/layout/Header";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { GlobalSearchModal } from "@/components/layout/GlobalSearchModal";
+import { EmployeeInspectorDrawer } from "@/components/owner/EmployeeInspectorDrawer";
 import { useSession, signOut } from "next-auth/react";
 import { usePathname } from "next/navigation";
 import { TopLoadingBar } from "@/components/ui/TopLoadingBar";
@@ -28,6 +29,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isAiAssistantOpen, setIsAiAssistantOpen] = useState(false);
+  const [inspectedEmployeeId, setInspectedEmployeeId] = useState<string | null>(null);
 
   // Global Cmd+K / Ctrl+K shortcut for search
   useEffect(() => {
@@ -95,7 +97,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       />
 
       {/* Global Search Modal */}
-      <GlobalSearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+      <GlobalSearchModal
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        onInspectEmployee={(empId) => setInspectedEmployeeId(empId)}
+      />
+
+      {isPrivileged && (
+        <EmployeeInspectorDrawer
+          employeeId={inspectedEmployeeId}
+          onClose={() => setInspectedEmployeeId(null)}
+          viewerRole={currentRole}
+          viewerPermissions={(session?.user?.permissions as string[]) || []}
+        />
+      )}
 
       {/* Mobile Sidebar */}
       {isMobileMenuOpen && (
