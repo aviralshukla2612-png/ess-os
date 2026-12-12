@@ -7,7 +7,7 @@ export const IST_TIMEZONE = "Asia/Kolkata";
 export const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 export const STANDARD_SHIFT_START_HOUR = 10;
 export const STANDARD_SHIFT_START_MINUTE = 10; // Default 10:00 AM + 10m grace (10:10 AM IST cutoff)
-export const SECOND_HALF_CUTOFF_HOUR = 13; // 1:00 PM IST cutoff for automatic 2nd-half (HALF_DAY)
+export const SECOND_HALF_CUTOFF_HOUR = 14; // 2:00 PM IST cutoff for automatic 2nd-half (HALF_DAY)
 export const SECOND_HALF_CUTOFF_MINUTE = 0;
 export const ALLOWED_BREAK_MINUTES = 55;
 
@@ -221,7 +221,7 @@ export function isLateArrival(
 
 /**
  * Deterministic 2nd-half (HALF_DAY) arrival check in IST:
- * Punch-ins after 1:00 PM IST (13:01+) automatically count as 2nd Half.
+ * Punch-ins after 2:00 PM IST (14:01+) automatically count as 2nd Half.
  */
 export function isSecondHalfArrival(
   punchIn: Date | string,

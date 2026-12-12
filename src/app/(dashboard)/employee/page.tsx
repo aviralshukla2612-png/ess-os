@@ -354,7 +354,7 @@ export default function EmployeeDeskPage() {
                   ? `Target punch-out: ${targetPunchOutTime} IST · Left: ${formatHMS(remainingWorkSeconds)}`
                   : punchInTime
                   ? `Punched in at ${punchInTime} IST`
-                  : "Cutoff: 10:10 AM IST · After 1:00 PM IST marks 2nd Half"}
+                  : "Cutoff: 10:10 AM IST · After 2:00 PM IST marks 2nd Half"}
               </div>
             </div>
           </div>

@@ -129,7 +129,7 @@ export function EmployeeInspectorDrawer({
     workEndTime: "19:00",
     cutoffHour: 10,
     cutoffMinute: 10,
-    halfDayCutoffHour: 13,
+    halfDayCutoffHour: 14,
     halfDayCutoffMinute: 0,
   };
 
@@ -605,7 +605,7 @@ export function EmployeeInspectorDrawer({
                     </span>
                     <span>
                       Late after {String(shiftCfg.cutoffHour).padStart(2, "0")}:
-                      {String(shiftCfg.cutoffMinute).padStart(2, "0")} IST · 2nd Half after 01:00 PM IST
+                      {String(shiftCfg.cutoffMinute).padStart(2, "0")} IST · 2nd Half after 02:00 PM IST
                     </span>
                   </div>
 
